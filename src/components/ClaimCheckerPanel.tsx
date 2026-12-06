@@ -7,10 +7,21 @@ import {
   Clock,
   HelpCircle,
   Loader2,
+  MessageCircleQuestion,
   SearchCheck,
+  Send,
+  ShieldAlert,
+  ThumbsUp,
 } from 'lucide-react';
+import { motion } from 'motion/react';
+import { CollapsibleCard } from './CollapsibleCard';
+import { HonestStateCard } from './HonestStateCard';
+import { InfoTooltip } from './InfoTooltip';
 import type {
-  PrimaryGoal,
+  AskQuestionResult,
+  BlemishType,
+  CategoryConsultResult,
+  ProductCategory,
   SkinType,
   VerificationStatus,
   VerificationVerdict,
@@ -18,8 +29,10 @@ import type {
 
 interface ClaimCheckerPanelProps {
   skinType: SkinType;
-  primaryGoal: PrimaryGoal;
+  blemishType: BlemishType;
+  category: ProductCategory;
   onSelectMerchantForDeals: (merchantDomainOrBrand: string) => void;
+  onApiActivity: () => void;
 }
 
 interface PresetExample {
@@ -27,24 +40,27 @@ interface PresetExample {
   productName: string;
   brand: string;
   claim: string;
+  category: ProductCategory;
   ingredientsContext?: string;
   suggestedMerchant?: string;
 }
 
 const PRESET_EXAMPLES: PresetExample[] = [
   {
-    label: 'CeraVe · Barrier Repair',
+    label: 'CeraVe · Barrier Cream',
     productName: 'Moisturizing Cream',
     brand: 'CeraVe',
     claim: 'barrier repair for compromised skin',
+    category: 'moisturizer',
     ingredientsContext: 'ceramides NP/AP/EOP, petrolatum, cholesterol',
     suggestedMerchant: 'ulta.com',
   },
   {
     label: "Paula's Choice · 2% BHA",
-    productName: 'Skin Perfecting 2% BHA Liquid Exfoliant',
+    productName: '2% BHA Liquid Exfoliant',
     brand: "Paula's Choice",
     claim: 'gentle daily exfoliant for congested pores',
+    category: 'exfoliant',
     ingredientsContext: 'salicylic acid 2%, methylpropanediol',
     suggestedMerchant: 'paulaschoice.com',
   },
@@ -53,6 +69,7 @@ const PRESET_EXAMPLES: PresetExample[] = [
     productName: 'Cicaplast Baume B5+',
     brand: 'La Roche-Posay',
     claim: 'soothing barrier recovery for sensitive skin',
+    category: 'moisturizer',
     ingredientsContext: 'panthenol 5%, madecassoside, shea butter',
     suggestedMerchant: 'laroche-posay.us',
   },
@@ -61,21 +78,31 @@ const PRESET_EXAMPLES: PresetExample[] = [
     productName: 'Niacinamide 10% + Zinc 1%',
     brand: 'The Ordinary',
     claim: 'gentle barrier and oil-control serum',
+    category: 'serum',
     ingredientsContext: 'niacinamide 10%, zinc PCA 1%',
     suggestedMerchant: 'theordinary.com',
   },
   {
-    label: 'Miracle Claim (Unsupported)',
+    label: 'Overnight Scar Hype',
     productName: 'Overnight Scar Eraser Concentrate',
     brand: 'Lumina',
     claim: 'erases deep acne scars overnight and permanently shrinks pores',
+    category: 'serum',
   },
   {
     label: 'Exosome Serum (Pending)',
     productName: 'Cellular Exosome Peptide Ampoule',
     brand: 'BioLab',
     claim: 'exosome cellular reprogramming for dermal renewal',
+    category: 'serum',
   },
+];
+
+const QUICK_QUESTIONS = [
+  'Can I mix salicylic acid and benzoyl peroxide?',
+  'Do pimple patches work on deep under-skin bumps?',
+  'Why does my moisturizer sting on red pimples?',
+  'How long do dark marks take to fade?',
 ];
 
 const STATUS_META: Record<
@@ -83,47 +110,60 @@ const STATUS_META: Record<
   {
     badgeLabel: string;
     surfaceClass: string;
+    badgeClass: string;
     textClass: string;
     Icon: typeof CheckCircle2;
   }
 > = {
   verified: {
     badgeLabel: 'Verified Claim',
-    surfaceClass: 'bg-[#EEF6F0] border-[#CFE3D4]',
-    textClass: 'text-[#166534]',
+    surfaceClass: 'bg-[#ECFDF5] border-[#6EE7B7]',
+    badgeClass: 'bg-[#D1FAE5] text-[#065F46] border-[#6EE7B7]',
+    textClass: 'text-[#065F46]',
     Icon: CheckCircle2,
   },
   conditional: {
-    badgeLabel: 'Conditionally Supported',
-    surfaceClass: 'bg-[#FEF7EC] border-[#F3DFB8]',
+    badgeLabel: 'Works With Limits',
+    surfaceClass: 'bg-[#FFFBEB] border-[#FCD34D]',
+    badgeClass: 'bg-[#FEF3C7] text-[#92400E] border-[#FCD34D]',
     textClass: 'text-[#92400E]',
     Icon: AlertTriangle,
   },
   unsupported: {
-    badgeLabel: 'Unsupported / Disqualified',
-    surfaceClass: 'bg-[#FEF2F2] border-[#F5C6C6]',
-    textClass: 'text-[#991B1B]',
+    badgeLabel: 'Not Backed',
+    surfaceClass: 'bg-[#FFF1F2] border-[#FDA4AF]',
+    badgeClass: 'bg-[#FFE4E6] text-[#9F1239] border-[#FDA4AF]',
+    textClass: 'text-[#9F1239]',
     Icon: AlertCircle,
   },
   pending: {
-    badgeLabel: 'Pending Verification',
-    surfaceClass: 'bg-[#F1F5F9] border-[#D7E0EA]',
-    textClass: 'text-[#334155]',
+    badgeLabel: 'Pending Science',
+    surfaceClass: 'bg-[#EFF6FF] border-[#93C5FD]',
+    badgeClass: 'bg-[#DBEAFE] text-[#1E40AF] border-[#93C5FD]',
+    textClass: 'text-[#1E40AF]',
     Icon: Clock,
   },
   not_covered: {
-    badgeLabel: 'Not Covered in Registry',
-    surfaceClass: 'bg-[#F4F5F4] border-[#DCE0DC]',
-    textClass: 'text-[#47524C]',
+    badgeLabel: 'Not Covered Yet',
+    surfaceClass: 'bg-[#F1F5F9] border-[#CBD5E1]',
+    badgeClass: 'bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]',
+    textClass: 'text-[#334155]',
     Icon: HelpCircle,
   },
-};
-
-const GOAL_LABELS: Record<PrimaryGoal, string> = {
-  barrier: 'Barrier',
-  blemishes: 'Blemishes',
-  tone: 'Tone / Dark Spots',
-  hydration: 'Hydration',
+  rate_capped: {
+    badgeLabel: 'rate_capped',
+    surfaceClass: 'bg-[#FFFBEB] border-[#FCD34D]',
+    badgeClass: 'bg-[#FEF3C7] text-[#92400E] border-[#FCD34D]',
+    textClass: 'text-[#92400E]',
+    Icon: ShieldAlert,
+  },
+  rate_limited: {
+    badgeLabel: 'rate_limited',
+    surfaceClass: 'bg-[#EFF6FF] border-[#93C5FD]',
+    badgeClass: 'bg-[#DBEAFE] text-[#1E40AF] border-[#93C5FD]',
+    textClass: 'text-[#1E40AF]',
+    Icon: Clock,
+  },
 };
 
 const SKIN_LABELS: Record<SkinType, string> = {
@@ -133,12 +173,43 @@ const SKIN_LABELS: Record<SkinType, string> = {
   sensitive: 'Sensitive',
 };
 
+const BLEMISH_LABELS: Record<BlemishType, string> = {
+  whiteheads: 'Whiteheads',
+  blackheads: 'Blackheads',
+  inflamed_pimples: 'Red Pimples',
+  dark_marks: 'Dark Marks',
+  prevention: 'Clear / Prevent',
+};
+
+const CATEGORY_LABELS: Record<ProductCategory, string> = {
+  cleanser: 'Cleanser',
+  exfoliant: 'Exfoliant',
+  serum: 'Serum',
+  moisturizer: 'Moisturizer',
+  sunscreen: 'Sunscreen',
+  spot_patch: 'Spot Patch',
+};
+
 export function ClaimCheckerPanel({
   skinType,
-  primaryGoal,
+  blemishType,
+  category,
   onSelectMerchantForDeals,
+  onApiActivity,
 }: ClaimCheckerPanelProps) {
-  const [productName, setProductName] = useState('Skin Perfecting 2% BHA Liquid Exfoliant');
+  const [consultGuide, setConsultGuide] = useState<CategoryConsultResult | null>(null);
+  const [consultLoading, setConsultLoading] = useState(false);
+
+  // Ask a Skincare Question state
+  const [questionInput, setQuestionInput] = useState(
+    'Can I mix salicylic acid and benzoyl peroxide?',
+  );
+  const [qaResult, setQaResult] = useState<AskQuestionResult | null>(null);
+  const [qaLoading, setQaLoading] = useState(false);
+  const [qaError, setQaError] = useState<string | null>(null);
+
+  // Specific Product & Claim state
+  const [productName, setProductName] = useState('2% BHA Liquid Exfoliant');
   const [brand, setBrand] = useState("Paula's Choice");
   const [claim, setClaim] = useState('gentle daily exfoliant for congested pores');
   const [ingredientsContext, setIngredientsContext] = useState(
@@ -151,10 +222,75 @@ export function ClaimCheckerPanel({
   const [error, setError] = useState<string | null>(null);
   const hasEvaluatedRef = useRef(false);
 
+  useEffect(() => {
+    let active = true;
+    setConsultLoading(true);
+
+    fetch('/api/verification/consult', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ skinType, blemishType, category }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: CategoryConsultResult | null) => {
+        if (active && data) {
+          setConsultGuide(data);
+          onApiActivity();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setConsultLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skinType, blemishType, category]);
+
+  const submitQuestion = async (overrideQuestion?: string) => {
+    const q = (overrideQuestion ?? questionInput).trim();
+    if (!q) {
+      setQaError('Type a question above or tap one of the quick question chips.');
+      return;
+    }
+
+    setQaLoading(true);
+    setQaError(null);
+
+    try {
+      const res = await fetch('/api/verification/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: q,
+          skinType,
+          blemishType,
+          category,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const msg = Array.isArray(data.message)
+          ? data.message.join(' ')
+          : data.message || 'Unable to answer question right now.';
+        throw new Error(msg);
+      }
+      setQaResult(data as AskQuestionResult);
+      onApiActivity();
+    } catch (err) {
+      setQaError(err instanceof Error ? err.message : 'Unable to reach Q&A service.');
+    } finally {
+      setQaLoading(false);
+    }
+  };
+
   const runVerification = async (override?: {
     productName: string;
     brand: string;
     claim: string;
+    category?: ProductCategory;
     ingredientsContext: string;
   }) => {
     const payload = {
@@ -162,12 +298,13 @@ export function ClaimCheckerPanel({
       brand: (override?.brand ?? brand).trim() || undefined,
       claim: (override?.claim ?? claim).trim(),
       skinType,
-      primaryGoal,
+      blemishType,
+      category: override?.category ?? category,
       ingredientsContext: (override?.ingredientsContext ?? ingredientsContext).trim() || undefined,
     };
 
     if (!payload.productName || !payload.claim) {
-      setError('Enter both a skincare product name and a specific claim to evaluate.');
+      setError('Enter both a product name and the skincare claim you want to check.');
       return;
     }
 
@@ -185,12 +322,13 @@ export function ClaimCheckerPanel({
       if (!res.ok) {
         const msg = Array.isArray(data.message)
           ? data.message.join(' ')
-          : data.message || 'Unable to verify claim right now.';
+          : data.message || 'Unable to check claim right now.';
         throw new Error(msg);
       }
 
       setVerdict(data as VerificationVerdict);
       hasEvaluatedRef.current = true;
+      onApiActivity();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reach verification service.');
     } finally {
@@ -198,12 +336,11 @@ export function ClaimCheckerPanel({
     }
   };
 
-  // Keep skin-profile fit notes synchronized whenever the user switches Skin Type or Primary Goal
   useEffect(() => {
     if (!hasEvaluatedRef.current) return;
     void runVerification();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [skinType, primaryGoal]);
+  }, [skinType, blemishType, category]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -221,6 +358,7 @@ export function ClaimCheckerPanel({
       productName: preset.productName,
       brand: preset.brand,
       claim: preset.claim,
+      category: preset.category,
       ingredientsContext: preset.ingredientsContext || '',
     });
   };
@@ -229,276 +367,505 @@ export function ClaimCheckerPanel({
   const StatusIcon = statusInfo?.Icon;
 
   return (
-    <section aria-labelledby="claim-checker-heading" className="flex flex-col gap-6">
-      <div className="bg-white border border-[#DFE3DF] rounded-xl p-6">
-        <div className="flex flex-col gap-1.5 mb-5">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h1
-              id="claim-checker-heading"
-              className="font-display text-2xl font-semibold tracking-tight text-[#141916]"
-            >
-              Facial Care Claim &amp; Fit Checker
-            </h1>
-            <span className="text-xs text-[#6E7872]">
-              Axioms.ai Truth &amp; Verification · Scope: fact_checking
-            </span>
+    <section aria-labelledby="what-matters-heading" className="flex flex-col gap-5 sm:gap-6 min-w-0">
+      {/* 1. Category "What Actually Matters" Collapsible Card */}
+      <CollapsibleCard
+        headingLevel="h1"
+        headingId="what-matters-heading"
+        title={
+          <span className="font-display text-lg sm:text-2xl font-extrabold tracking-tight text-[#18181B]">
+            What Actually Matters in {CATEGORY_LABELS[category]}s
+          </span>
+        }
+        tooltip={
+          <InfoTooltip
+            label="Category guide info"
+            text="Shows what actually works for your tapped Skin Type + Blemish Type combo so you skip overpriced hype."
+          />
+        }
+        badge={
+          <span className="inline-flex items-center px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-bold bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] whitespace-nowrap shrink-0">
+            {SKIN_LABELS[skinType]} · {BLEMISH_LABELS[blemishType]}
+          </span>
+        }
+      >
+        {consultGuide &&
+          (consultGuide.honestState === 'rate_capped' ||
+            consultGuide.honestState === 'rate_limited') && (
+            <div className="mb-4">
+              <HonestStateCard
+                state={consultGuide.honestState}
+                title={
+                  consultGuide.honestState === 'rate_capped'
+                    ? 'Truth Lookup Cap Reached'
+                    : 'Briefly Rate Limited'
+                }
+                message={
+                  consultGuide.stateNotice ||
+                  'Upstream Axioms throttled this request cleanly without crashing.'
+                }
+                retryAfterSeconds={consultGuide.retryAfterSeconds}
+              />
+            </div>
+          )}
+
+        {consultLoading && !consultGuide ? (
+          <div className="h-32 bg-[#FFF7ED] rounded-xl animate-pulse" />
+        ) : consultGuide ? (
+          <div
+            className={`flex flex-col gap-4 sm:gap-5 transition-opacity duration-150 ${consultLoading ? 'opacity-65' : 'opacity-100'}`}
+          >
+            <ul className="flex flex-col gap-2 text-sm sm:text-[15px] text-[#27272A] leading-relaxed">
+              {consultGuide.whatActuallyMatters.map((point) => (
+                <li key={point} className="flex items-start gap-2.5">
+                  <span className="text-[#EA580C] font-bold mt-0.5 shrink-0" aria-hidden="true">
+                    •
+                  </span>
+                  <span>{point}</span>
+                </li>
+              ))}
+            </ul>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4 pt-2 border-t border-[#FED7AA]/60">
+              <div className="bg-[#ECFDF5] border border-[#A7F3D0] hover:border-[#34D399] rounded-xl p-3.5 sm:p-4 transition-colors duration-150">
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#065F46] mb-2">
+                  <ThumbsUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Look for on the label</span>
+                </div>
+                <ul className="flex flex-col gap-2 text-xs sm:text-sm text-[#064E3B]">
+                  {consultGuide.lookForIngredients.map((item) => (
+                    <li key={item.ingredient}>
+                      <span className="font-bold">{item.ingredient}:</span> {item.why}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="bg-[#FFF1F2] border border-[#FECDD3] hover:border-[#FB7185] rounded-xl p-3.5 sm:p-4 transition-colors duration-150">
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#9F1239] mb-2">
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Skip or watch out</span>
+                </div>
+                <ul className="flex flex-col gap-2 text-xs sm:text-sm text-[#881337]">
+                  {consultGuide.skipOrWatchOut.map((item) => (
+                    <li key={item.label}>
+                      <span className="font-bold">{item.label}:</span> {item.why}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 text-xs sm:text-sm text-[#3F3F46] pt-2 border-t border-[#FED7AA]/60">
+              <div className="flex items-start gap-1.5">
+                <div>
+                  <span className="font-bold text-[#18181B]">Will it clog pores? </span>
+                  {consultGuide.poreClogRisk}
+                </div>
+                <InfoTooltip
+                  label="Pore clog info"
+                  text="Non-comedogenic isn't strictly regulated on labels, so checking gel vs heavy wax/oil textures matters more."
+                />
+              </div>
+              <div>
+                <span className="font-bold text-[#18181B]">Smart teen move: </span>
+                {consultGuide.teenRoutineTip}
+              </div>
+            </div>
+
+            <div className="text-xs text-[#52525B] flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#FED7AA]/60">
+              <span className="break-words">
+                Tools:{' '}
+                <span className="font-mono font-semibold text-[#2563EB]">
+                  {consultGuide.mcpMeta.toolsUsed.join(' + ')}
+                </span>
+              </span>
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#FFF7ED] border border-[#FED7AA] font-semibold text-[#C2410C] whitespace-nowrap shrink-0">
+                {consultGuide.dataSource === 'live_mcp' ? 'Live Axioms MCP' : 'Sample Preview Data'}
+              </span>
+            </div>
           </div>
-          <p className="text-sm text-[#525C56] leading-relaxed">
-            Evaluate ingredient claims and routine suitability for your selected skin profile before checking any store offers.
-          </p>
+        ) : null}
+      </CollapsibleCard>
+
+      {/* 2. Ask a Skincare Question Collapsible Card */}
+      <CollapsibleCard
+        headingLevel="h2"
+        className="bg-[#FFFDF9] border border-[#FDBA74]/80 hover:border-[#FB923C] hover:shadow-md rounded-2xl transition-all duration-150"
+        title={
+          <span className="inline-flex items-center gap-2 font-display text-lg sm:text-xl font-extrabold text-[#18181B]">
+            <MessageCircleQuestion className="w-5 h-5 text-[#EA580C] shrink-0" aria-hidden="true" />
+            <span>Ask a Skincare Question</span>
+          </span>
+        }
+        tooltip={
+          <InfoTooltip
+            label="Ask a question help"
+            text="Answers use your active Skin Type, Blemish Type, and Category via axioms_consult + axioms_ground."
+          />
+        }
+        badge={
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFF7ED] text-[#C2410C] border border-[#FDBA74] whitespace-nowrap shrink-0">
+            axioms_consult + axioms_ground
+          </span>
+        }
+        subtitle={
+          <>
+            Curious if two actives clash or whether a viral trick works for{' '}
+            <span className="font-bold text-[#18181B]">{SKIN_LABELS[skinType]}</span> skin +{' '}
+            <span className="font-bold text-[#18181B]">{BLEMISH_LABELS[blemishType]}</span>? Ask
+            below.
+          </>
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitQuestion();
+          }}
+          className="flex flex-col sm:flex-row gap-3 pt-1"
+        >
+          <input
+            type="text"
+            value={questionInput}
+            onChange={(e) => setQuestionInput(e.target.value)}
+            placeholder="Ask anything, e.g. Can I mix salicylic acid and benzoyl peroxide?"
+            className="w-full flex-1 px-3.5 py-2.5 text-sm bg-white border border-[#FDBA74] rounded-xl text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#EA580C] transition-colors"
+          />
+          <motion.button
+            whileTap={{ scale: 0.97 }}
+            type="submit"
+            disabled={qaLoading}
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#EA580C] hover:bg-[#C2410C] disabled:opacity-60 text-white text-sm font-bold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EA580C]"
+          >
+            {qaLoading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                <span>Answering...</span>
+              </>
+            ) : (
+              <>
+                <Send className="w-4 h-4" aria-hidden="true" />
+                <span>Ask Now</span>
+              </>
+            )}
+          </motion.button>
+        </form>
+
+        {/* Quick Question Chips */}
+        <div className="mt-3 flex flex-wrap gap-2">
+          {QUICK_QUESTIONS.map((q) => (
+            <button
+              key={q}
+              type="button"
+              onClick={() => {
+                setQuestionInput(q);
+                void submitQuestion(q);
+              }}
+              className="max-w-full min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-full bg-[#FFF7ED] hover:bg-[#FFEDD5] text-[#9A3412] border border-[#FED7AA] transition-colors text-left"
+            >
+              {q}
+            </button>
+          ))}
         </div>
 
+        {qaError && (
+          <div
+            role="alert"
+            className="mt-4 bg-[#FFF1F2] border border-[#FDA4AF] rounded-xl p-3.5 text-xs sm:text-sm text-[#9F1239]"
+          >
+            {qaError}
+          </div>
+        )}
+
+        {qaResult && (
+          <motion.div
+            key={qaResult.checkedAt}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.18 }}
+            className="mt-4 pt-4 border-t border-[#FED7AA]/70"
+          >
+            {qaResult.honestState === 'rate_capped' || qaResult.honestState === 'rate_limited' ? (
+              <HonestStateCard
+                state={qaResult.honestState}
+                title={qaResult.answerTitle}
+                message={qaResult.stateNotice || qaResult.directAnswer}
+                retryAfterSeconds={qaResult.retryAfterSeconds}
+              />
+            ) : (
+              <div className="bg-white border border-[#FED7AA] rounded-xl p-4 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm sm:text-base font-bold text-[#18181B]">
+                    {qaResult.answerTitle}
+                  </h3>
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border whitespace-nowrap shrink-0 ${
+                      qaResult.confidenceLabel === 'Grounded Science'
+                        ? 'bg-[#ECFDF5] text-[#065F46] border-[#6EE7B7]'
+                        : 'bg-[#FFFBEB] text-[#92400E] border-[#FCD34D]'
+                    }`}
+                  >
+                    {qaResult.confidenceLabel}
+                  </span>
+                </div>
+
+                {qaResult.stateNotice && (
+                  <div className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg px-3 py-2">
+                    {qaResult.stateNotice}
+                  </div>
+                )}
+
+                <p className="text-sm text-[#27272A] leading-relaxed">{qaResult.directAnswer}</p>
+
+                {qaResult.keyTakeaways.length > 0 && (
+                  <ul className="flex flex-col gap-1 text-xs sm:text-sm text-[#3F3F46]">
+                    {qaResult.keyTakeaways.map((t) => (
+                      <li key={t}>• {t}</li>
+                    ))}
+                  </ul>
+                )}
+
+                {qaResult.watchOuts.length > 0 && (
+                  <div className="bg-[#FFF1F2] border border-[#FECDD3] rounded-lg p-3 text-xs text-[#881337]">
+                    <span className="font-bold">Watch out: </span>
+                    {qaResult.watchOuts.join(' ')}
+                  </div>
+                )}
+              </div>
+            )}
+          </motion.div>
+        )}
+      </CollapsibleCard>
+
+      {/* 3. Specific Product & Claim Checker Collapsible Card */}
+      <CollapsibleCard
+        headingLevel="h2"
+        title={
+          <span className="font-display text-lg sm:text-xl font-extrabold text-[#18181B]">
+            Check a Product &amp; Claim
+          </span>
+        }
+        tooltip={
+          <InfoTooltip
+            label="Claim checker info"
+            text="Tests whether a brand's marketing promise holds up for your selected skin & blemish combo."
+          />
+        }
+        badge={
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] whitespace-nowrap shrink-0">
+            axioms_ground
+          </span>
+        }
+      >
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-[#141916]">Product name</span>
+              <span className="text-xs font-bold text-[#18181B]">Product name</span>
               <input
                 type="text"
                 value={productName}
                 onChange={(e) => setProductName(e.target.value)}
                 placeholder="e.g., Moisturizing Cream"
-                className="w-full px-3.5 py-2.5 text-sm bg-[#FAFBF9] border border-[#D4DAD4] rounded-lg text-[#141916] placeholder:text-[#86908A] focus:outline-none focus:border-[#1D4E45] focus:bg-white transition-colors"
+                className="w-full px-3.5 py-2.5 text-sm bg-[#FFFBF5] border border-[#FDBA74] rounded-xl text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#2563EB] focus:bg-white transition-colors"
               />
             </label>
 
             <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-[#141916]">
-                Brand <span className="text-[#6E7872] font-normal">(optional)</span>
+              <span className="text-xs font-bold text-[#18181B]">
+                Brand <span className="text-[#71717A] font-normal">(optional)</span>
               </span>
               <input
                 type="text"
                 value={brand}
                 onChange={(e) => setBrand(e.target.value)}
-                placeholder="e.g., CeraVe or La Roche-Posay"
-                className="w-full px-3.5 py-2.5 text-sm bg-[#FAFBF9] border border-[#D4DAD4] rounded-lg text-[#141916] placeholder:text-[#86908A] focus:outline-none focus:border-[#1D4E45] focus:bg-white transition-colors"
+                placeholder="e.g., CeraVe or Paula's Choice"
+                className="w-full px-3.5 py-2.5 text-sm bg-[#FFFBF5] border border-[#FDBA74] rounded-xl text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#2563EB] focus:bg-white transition-colors"
               />
             </label>
           </div>
 
           <label className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-[#141916]">Specific skincare claim to verify</span>
+            <span className="text-xs font-bold text-[#18181B]">What does the label or TikTok say?</span>
             <input
               type="text"
               value={claim}
               onChange={(e) => setClaim(e.target.value)}
-              placeholder="e.g., barrier repair for compromised skin or gentle daily exfoliant"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#FAFBF9] border border-[#D4DAD4] rounded-lg text-[#141916] placeholder:text-[#86908A] focus:outline-none focus:border-[#1D4E45] focus:bg-white transition-colors"
+              placeholder="e.g., gentle daily exfoliant or barrier repair for stressed skin"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#FFFBF5] border border-[#FDBA74] rounded-xl text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#2563EB] focus:bg-white transition-colors"
             />
           </label>
 
           <label className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-[#141916]">
-              Active ingredients or routine context{' '}
-              <span className="text-[#6E7872] font-normal">(optional)</span>
+            <span className="text-xs font-bold text-[#18181B]">
+              Key ingredients or other stuff you use{' '}
+              <span className="text-[#71717A] font-normal">(optional)</span>
             </span>
             <input
               type="text"
               value={ingredientsContext}
               onChange={(e) => setIngredientsContext(e.target.value)}
-              placeholder="e.g., salicylic acid 2%, fragrance-free, using with evening retinol"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#FAFBF9] border border-[#D4DAD4] rounded-lg text-[#141916] placeholder:text-[#86908A] focus:outline-none focus:border-[#1D4E45] focus:bg-white transition-colors"
+              placeholder="e.g., salicylic acid 2%, fragrance-free, using benzoyl peroxide wash"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#FFFBF5] border border-[#FDBA74] rounded-xl text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#2563EB] focus:bg-white transition-colors"
             />
           </label>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="text-xs text-[#525C56]">
-              Evaluating for <span className="font-medium text-[#141916]">{SKIN_LABELS[skinType]}</span> skin ·{' '}
-              <span className="font-medium text-[#141916]">{GOAL_LABELS[primaryGoal]}</span> goal
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <div className="text-xs text-[#52525B]">
+              Checking for <span className="font-bold text-[#18181B]">{SKIN_LABELS[skinType]}</span> ·{' '}
+              <span className="font-bold text-[#18181B]">{BLEMISH_LABELS[blemishType]}</span>
             </div>
 
-            <button
+            <motion.button
+              whileTap={{ scale: 0.97 }}
               type="submit"
               disabled={loading}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4E45] hover:bg-[#163D36] disabled:opacity-60 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4E45]"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-sm font-bold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
             >
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  <span>Verifying Claim...</span>
+                  <span>Checking...</span>
                 </>
               ) : (
                 <>
                   <SearchCheck className="w-4 h-4" aria-hidden="true" />
-                  <span>Verify Claim &amp; Fit</span>
+                  <span>Check Product &amp; Claim</span>
                 </>
               )}
-            </button>
+            </motion.button>
           </div>
         </form>
 
-        {/* Quick Examples Row */}
-        <div className="mt-5 pt-4 border-t border-[#ECEEEB]">
-          <div className="text-xs font-medium text-[#525C56] mb-2">Sample claims to test</div>
+        <div className="mt-5 pt-4 border-t border-[#FED7AA]/60">
+          <div className="text-xs font-bold text-[#52525B] mb-2">Tap a sample product chip</div>
           <div className="flex flex-wrap gap-2">
             {PRESET_EXAMPLES.map((preset) => (
               <button
                 key={preset.label}
                 type="button"
                 onClick={() => applyPreset(preset)}
-                className="px-2.5 py-1.5 text-xs text-[#34403A] bg-[#F7F8F7] hover:bg-[#ECEEEB] border border-[#DFE3DF] rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4E45]"
+                className="max-w-full min-h-[36px] px-3 py-1.5 text-xs font-semibold text-[#1E3A8A] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-full transition-colors truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
               >
                 {preset.label}
               </button>
             ))}
           </div>
         </div>
-      </div>
+      </CollapsibleCard>
 
-      {/* Error State */}
       {error && (
         <div
           role="alert"
-          className="bg-[#FEF2F2] border border-[#F5C6C6] rounded-xl p-4 flex items-start gap-3 text-sm text-[#991B1B]"
+          className="bg-[#FFF1F2] border border-[#FDA4AF] rounded-2xl p-4 flex items-start gap-3 text-sm text-[#9F1239]"
         >
           <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
           <div>{error}</div>
         </div>
       )}
 
-      {/* Loading Skeleton */}
-      {loading && !verdict && (
-        <div
-          aria-busy="true"
-          className="bg-white border border-[#DFE3DF] rounded-xl p-6 flex flex-col gap-4 animate-pulse"
-        >
-          <div className="h-5 w-48 bg-[#EFF1EF] rounded" />
-          <div className="h-4 w-full bg-[#EFF1EF] rounded" />
-          <div className="h-4 w-5/6 bg-[#EFF1EF] rounded" />
-          <div className="h-20 w-full bg-[#F7F8F7] rounded" />
-        </div>
-      )}
+      {verdict &&
+        (verdict.honestState === 'rate_capped' || verdict.honestState === 'rate_limited') && (
+          <HonestStateCard
+            state={verdict.honestState}
+            title={verdict.statusLabel}
+            message={verdict.stateNotice || verdict.summary}
+            retryAfterSeconds={verdict.retryAfterSeconds}
+          />
+        )}
 
-      {/* Empty State before first run */}
-      {!loading && !verdict && !error && (
-        <div className="bg-white border border-[#DFE3DF] rounded-xl p-6">
-          <h2 className="text-base font-semibold text-[#141916] mb-1.5">
-            Ready for independent claim verification
-          </h2>
-          <p className="text-sm text-[#525C56] leading-relaxed">
-            Submit a product and claim above—or pick a sample claim—to inspect clinical substantiation, scope conditions, irritant disqualifiers, and tailored fit notes for your skin profile.
-          </p>
-        </div>
-      )}
-
-      {/* Verdict Card */}
-      {verdict && statusInfo && StatusIcon && (
-        <article
-          aria-live="polite"
-          className={`bg-white border border-[#DFE3DF] rounded-xl p-6 transition-opacity duration-150 ${loading ? 'opacity-65' : 'opacity-100'}`}
-        >
-          {/* Verdict Status Banner (All-around hairline border, never border-l-4) */}
-          <div
-            className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-lg border ${statusInfo.surfaceClass} mb-5`}
-          >
-            <div className={`inline-flex items-center gap-2 text-sm font-semibold ${statusInfo.textClass}`}>
-              <StatusIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{verdict.statusLabel}</span>
-            </div>
-
-            <span className="text-xs font-medium text-[#525C56]">
-              {verdict.dataSource === 'live_mcp' ? 'Live Axioms MCP' : 'Sample Preview Data'}
-            </span>
-          </div>
-
-          {/* Evaluated Product & Claim Metadata (Zero-pill unboxed typography) */}
-          <div className="flex flex-col gap-1.5 mb-4">
-            <h2 className="text-lg font-semibold text-[#141916]">
-              {verdict.brand ? `${verdict.brand} — ${verdict.productName}` : verdict.productName}
-            </h2>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#525C56]">
-              <span>Claim: &ldquo;{verdict.claim}&rdquo;</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Profile: {SKIN_LABELS[verdict.skinProfile.skinType]} / {GOAL_LABELS[verdict.skinProfile.primaryGoal]}
+      {/* 4. Product Claim Verdict Collapsible Card */}
+      {verdict &&
+        verdict.honestState !== 'rate_capped' &&
+        verdict.honestState !== 'rate_limited' &&
+        statusInfo &&
+        StatusIcon && (
+          <CollapsibleCard
+            key={verdict.checkedAt}
+            headingLevel="h3"
+            className={`bg-white border border-[#FDBA74]/80 hover:border-[#FB923C] hover:shadow-md rounded-2xl transition-all duration-150 ${loading ? 'opacity-65' : 'opacity-100'}`}
+            title={
+              <span className="font-display text-base sm:text-lg font-bold text-[#18181B]">
+                {verdict.brand ? `${verdict.brand} — ${verdict.productName}` : verdict.productName}
               </span>
-              <span aria-hidden="true">·</span>
-              <span>State: {statusInfo.badgeLabel}</span>
+            }
+            badge={
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 ${statusInfo.badgeClass}`}
+              >
+                <StatusIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{statusInfo.badgeLabel}</span>
+              </span>
+            }
+            subtitle={
+              <>
+                Claim: &ldquo;{verdict.claim}&rdquo; · {SKIN_LABELS[verdict.skinProfile.skinType]} /{' '}
+                {BLEMISH_LABELS[verdict.skinProfile.blemishType]}
+              </>
+            }
+          >
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border ${statusInfo.surfaceClass} mb-4`}
+            >
+              <div className={`inline-flex items-center gap-2 text-xs sm:text-sm font-bold ${statusInfo.textClass}`}>
+                <StatusIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{verdict.statusLabel}</span>
+              </div>
             </div>
-          </div>
 
-          <p className="text-[15px] text-[#222925] leading-relaxed mb-6">{verdict.summary}</p>
+            <p className="text-[15px] text-[#27272A] leading-relaxed mb-4">{verdict.summary}</p>
 
-          {/* Skin-Profile Fit Notes */}
-          {verdict.skinProfileFitNotes.length > 0 && (
-            <div className="py-4 border-t border-[#ECEEEB]">
-              <h3 className="text-sm font-semibold text-[#141916] mb-2">
-                Fit for {SKIN_LABELS[verdict.skinProfile.skinType]} Skin &amp; {GOAL_LABELS[verdict.skinProfile.primaryGoal]} Goal
-              </h3>
-              <ul className="flex flex-col gap-2 text-sm text-[#34403A]">
-                {verdict.skinProfileFitNotes.map((note) => (
-                  <li key={note} className="leading-relaxed">
-                    • {note}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {/* Scope Conditions */}
-          {verdict.scopeConditions.length > 0 && (
-            <div className="py-4 border-t border-[#ECEEEB]">
-              <h3 className="text-sm font-semibold text-[#141916] mb-2">
-                Scope Conditions &amp; Substantiation Boundaries
-              </h3>
-              <ul className="flex flex-col gap-2 text-sm text-[#34403A]">
-                {verdict.scopeConditions.map((item) => (
-                  <li key={item} className="leading-relaxed">
-                    • {item}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {/* Caveats & Disqualifiers */}
-          {verdict.caveatsAndDisqualifiers.length > 0 && (
-            <div className="py-4 border-t border-[#ECEEEB]">
-              <h3 className="text-sm font-semibold text-[#141916] mb-2">
-                Caveats &amp; Disqualifiers
-              </h3>
-              <ul className="flex flex-col gap-2 text-sm text-[#6B2D2D]">
-                {verdict.caveatsAndDisqualifiers.map((item) => (
-                  <li key={item} className="leading-relaxed">
-                    • {item}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {/* Active Ingredient Pairing Guidance */}
-          {verdict.activePairingGuidance && (
-            <div className="py-4 border-t border-[#ECEEEB]">
-              <h3 className="text-sm font-semibold text-[#141916] mb-1.5">
-                Active Ingredient Pairing Guidance
-              </h3>
-              <p className="text-sm text-[#34403A] leading-relaxed">
-                {verdict.activePairingGuidance}
-              </p>
-            </div>
-          )}
-
-          {/* Evidence Sources & Post-Verdict Action */}
-          <div className="pt-4 border-t border-[#ECEEEB] flex flex-col gap-3">
-            {verdict.evidenceSources.length > 0 && (
-              <div>
-                <h3 className="text-xs font-semibold text-[#525C56] mb-1.5">Reference Sources</h3>
-                <ul className="flex flex-col gap-1 text-xs text-[#525C56]">
-                  {verdict.evidenceSources.map((src) => (
-                    <li key={src.title}>
-                      {src.title}
-                      {src.authority ? ` · ${src.authority}` : ''}
-                      {src.year ? ` (${src.year})` : ''}
-                    </li>
+            {verdict.skinProfileFitNotes.length > 0 && (
+              <div className="py-3.5 border-t border-[#FED7AA]/60">
+                <h4 className="text-sm font-bold text-[#18181B] mb-2">
+                  How this fits {SKIN_LABELS[verdict.skinProfile.skinType]} skin +{' '}
+                  {BLEMISH_LABELS[verdict.skinProfile.blemishType]}
+                </h4>
+                <ul className="flex flex-col gap-1.5 text-sm text-[#3F3F46]">
+                  {verdict.skinProfileFitNotes.map((note) => (
+                    <li key={note}>• {note}</li>
                   ))}
                 </ul>
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-[#6E7872]">
+            {verdict.scopeConditions.length > 0 && (
+              <div className="py-3.5 border-t border-[#FED7AA]/60">
+                <h4 className="text-sm font-bold text-[#18181B] mb-2">When the claim holds up</h4>
+                <ul className="flex flex-col gap-1.5 text-sm text-[#3F3F46]">
+                  {verdict.scopeConditions.map((item) => (
+                    <li key={item}>• {item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {verdict.caveatsAndDisqualifiers.length > 0 && (
+              <div className="py-3.5 border-t border-[#FED7AA]/60">
+                <h4 className="text-sm font-bold text-[#9F1239] mb-2">Watch out for</h4>
+                <ul className="flex flex-col gap-1.5 text-sm text-[#881337]">
+                  {verdict.caveatsAndDisqualifiers.map((item) => (
+                    <li key={item}>• {item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {verdict.activePairingGuidance && (
+              <div className="py-3.5 border-t border-[#FED7AA]/60">
+                <h4 className="text-sm font-bold text-[#18181B] mb-1">Don&apos;t accidentally over-dry</h4>
+                <p className="text-sm text-[#3F3F46] leading-relaxed">
+                  {verdict.activePairingGuidance}
+                </p>
+              </div>
+            )}
+
+            <div className="pt-3.5 border-t border-[#FED7AA]/60 flex flex-wrap items-center justify-between gap-3 text-xs text-[#52525B]">
               <span>
-                Tool: <span className="font-mono">{verdict.mcpMeta.toolUsed}</span>
-                {verdict.mcpMeta.notice ? ` · ${verdict.mcpMeta.notice}` : ''}
+                Tools:{' '}
+                <span className="font-mono font-semibold text-[#2563EB]">
+                  {verdict.mcpMeta.toolsUsed.join(' + ')}
+                </span>
               </span>
 
               {(verdict.verificationStatus === 'verified' ||
@@ -506,19 +873,16 @@ export function ClaimCheckerPanel({
                 (suggestedMerchant || verdict.brand) && (
                   <button
                     type="button"
-                    onClick={() =>
-                      onSelectMerchantForDeals(suggestedMerchant || verdict.brand)
-                    }
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D4E45] hover:text-[#163D36] underline-offset-4 hover:underline whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4E45]"
+                    onClick={() => onSelectMerchantForDeals(suggestedMerchant || verdict.brand)}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#F5F3FF] hover:bg-[#EDE9FE] text-xs font-bold text-[#6D28D9] border border-[#DDD6FE] transition-colors whitespace-nowrap shrink-0"
                   >
-                    <span>Look up checkout deals for {suggestedMerchant || verdict.brand}</span>
-                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Scan {suggestedMerchant || verdict.brand} for working codes</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   </button>
                 )}
             </div>
-          </div>
-        </article>
-      )}
+          </CollapsibleCard>
+        )}
     </section>
   );
 }

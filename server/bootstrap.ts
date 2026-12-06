@@ -6,6 +6,7 @@ import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { AppModule } from './app.module.ts';
+import { ApiLoggerService } from './common/logger/api-logger.module.ts';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor.ts';
 import { AllExceptionsFilter } from './common/filters/http-exception.filter.ts';
 
@@ -85,7 +86,7 @@ export async function bootstrap(): Promise<void> {
       transform: true,
     }),
   );
-  app.useGlobalInterceptors(new LoggingInterceptor());
+  app.useGlobalInterceptors(new LoggingInterceptor(app.get(ApiLoggerService)));
   app.useGlobalFilters(new AllExceptionsFilter());
 
   const port = Number(process.env.PORT || 3000);

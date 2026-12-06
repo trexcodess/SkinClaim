@@ -12,9 +12,16 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { AppConfigService } from '../config/config.module.ts';
+import { ApiLoggerService } from '../common/logger/api-logger.module.ts';
 import { McpClientModule, McpClientService } from '../mcp/mcp-client.module.ts';
 import { DealsQueryDto } from './dto/deals-query.dto.ts';
 import { DealOutcome, DealOutcomeDto } from './dto/deal-outcome.dto.ts';
+
+export type DealsHonestState =
+  | 'ok'
+  | 'rate_capped'
+  | 'rate_limited'
+  | 'merchant_not_found';
 
 export interface VerifiedDealOffer {
   id: string;
@@ -22,6 +29,7 @@ export interface VerifiedDealOffer {
   title: string;
   description: string;
   verificationStatus: 'verified' | 'community_tested' | 'unverified';
+  worksLikelihood: 'High Chance' | 'Tested' | 'Unverified';
   successRate: number | null;
   lastVerifiedAt: string | null;
   minSpend: number | null;
@@ -39,29 +47,56 @@ export interface VerifiedDealOffer {
   };
 }
 
+export interface StoreScanReport {
+  merchantName: string;
+  domain: string | null;
+  scanStatus:
+    | 'verified_store'
+    | 'partner_retailer_recommended'
+    | 'limited_history'
+    | 'merchant_not_found'
+    | 'rate_capped'
+    | 'rate_limited';
+  scanLabel: string;
+  lastScannedAt: string;
+  trustHighlights: string[];
+  checkoutNotes: string;
+  activeVerifiedCount: number;
+  totalTrackedCodes: number;
+  medianSuccessRate: number | null;
+}
+
 export interface DealsLookupResponse {
+  honestState: DealsHonestState;
+  retryAfterSeconds?: number;
+  stateNotice?: string;
   dataSource: 'live_mcp' | 'sample_preview';
   merchantQuery: string;
   resolvedMerchantName: string;
   resolvedMerchantDomain: string | null;
   subtotal: number | null;
+  storeScan: StoreScanReport;
   offers: VerifiedDealOffer[];
   checkedAt: string;
   mcpMeta: {
     endpoint: string;
     scope: 'promo_codes';
     toolUsed: string;
+    toolsUsed: string[];
     isSamplePreview: boolean;
     notice?: string;
   };
 }
 
 export interface DealOutcomeResponse {
+  honestState: DealsHonestState;
+  retryAfterSeconds?: number;
   recorded: boolean;
   dataSource: 'live_mcp' | 'sample_preview';
   merchant: string;
   dealId: string;
   outcome: DealOutcome;
+  toolUsed: string;
   message: string;
   updatedOfferStats?: VerifiedDealOffer['feedbackSummary'];
   recordedAt: string;
@@ -72,7 +107,10 @@ interface SampleMerchantCatalog {
   exactBrandNames: string[];
   displayName: string;
   canonicalDomain: string;
-  offers: Array<Omit<VerifiedDealOffer, 'appliesToSubtotal' | 'amountNeededForMinSpend'>>;
+  storeScan: Omit<StoreScanReport, 'activeVerifiedCount' | 'totalTrackedCodes' | 'medianSuccessRate'>;
+  offers: Array<
+    Omit<VerifiedDealOffer, 'appliesToSubtotal' | 'amountNeededForMinSpend' | 'worksLikelihood'>
+  >;
 }
 
 const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
@@ -81,12 +119,25 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
     exactBrandNames: ["paula's choice", 'paulas choice'],
     displayName: "Paula's Choice",
     canonicalDomain: 'paulaschoice.com',
+    storeScan: {
+      merchantName: "Paula's Choice",
+      domain: 'paulaschoice.com',
+      scanStatus: 'verified_store',
+      scanLabel: 'Verified Official Store · Active Codes Available',
+      lastScannedAt: '2026-12-06T12:10:00Z',
+      trustHighlights: [
+        'Official brand storefront verified in SimplyCodes registry',
+        'Supports single promo code box during web checkout',
+        'Auto-applied free shipping tier stacks cleanly with eligible codes',
+      ],
+      checkoutNotes: 'Promo box appears on the right-side Bag summary before payment.',
+    },
     offers: [
       {
         id: 'pc-verified-20',
         code: 'ROUTINE20',
         title: '20% Off Orders $65+',
-        description: 'Sitewide verified promo on full-size exfoliants, boosters, and barrier moisturizers.',
+        description: 'Verified sitewide discount on full-size exfoliants, cleansers, and moisturizers.',
         verificationStatus: 'verified',
         successRate: 94,
         lastVerifiedAt: '2026-12-06T09:15:00Z',
@@ -100,7 +151,7 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
         id: 'pc-free-ship',
         code: null,
         title: 'Free Standard Shipping on Orders $35+',
-        description: 'Automatic cart threshold shipping offer with no code required at checkout.',
+        description: 'Automatic cart shipping offer—no promo code needed at checkout.',
         verificationStatus: 'verified',
         successRate: 98,
         lastVerifiedAt: '2026-12-06T08:00:00Z',
@@ -131,17 +182,29 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
     exactBrandNames: ['dermstore'],
     displayName: 'Dermstore',
     canonicalDomain: 'dermstore.com',
+    storeScan: {
+      merchantName: 'Dermstore',
+      domain: 'dermstore.com',
+      scanStatus: 'verified_store',
+      scanLabel: 'Verified Authorized Retailer · Frequent Brand Codes',
+      lastScannedAt: '2026-12-06T11:45:00Z',
+      trustHighlights: [
+        'Authorized multi-brand skincare retailer scanned daily',
+        'High checkout pass rate on participating derm brands',
+      ],
+      checkoutNotes: 'Some prestige brands restrict sitewide coupons—check cart discount preview.',
+    },
     offers: [
       {
         id: 'ds-skin-15',
         code: 'SKIN15',
-        title: '15% Off Select Dermatologist Skincare',
-        description: 'Verified on participating clinical barrier & hydrating brands.',
+        title: '15% Off Participating Skincare',
+        description: 'Verified code on select dermatologist cleansers, SPFs, and barrier creams.',
         verificationStatus: 'verified',
         successRate: 91,
         lastVerifiedAt: '2026-12-06T10:05:00Z',
         minSpend: null,
-        channelNotes: 'Online checkout · Brand exclusions apply (check cart)',
+        channelNotes: 'Online checkout · Brand exclusions apply',
         deal_url: 'https://simplycodes.com/store/dermstore.com#deal-ds-skin-15',
         store_url: 'https://www.dermstore.com',
         reveal_url: 'https://simplycodes.com/store/dermstore.com?reveal=SKIN15',
@@ -150,12 +213,12 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
         id: 'ds-bundle-20',
         code: 'SAVE20',
         title: '20% Off Orders $120+',
-        description: 'Tiered basket discount tested across multi-step routines.',
+        description: 'Tiered basket discount tested on multi-step routines.',
         verificationStatus: 'community_tested',
         successRate: 83,
         lastVerifiedAt: '2026-12-05T14:20:00Z',
         minSpend: 120,
-        channelNotes: 'Direct web checkout · Excludes SkinCeuticals',
+        channelNotes: 'Direct web checkout',
         deal_url: 'https://simplycodes.com/store/dermstore.com#deal-ds-bundle-20',
         store_url: 'https://www.dermstore.com',
         reveal_url: 'https://simplycodes.com/store/dermstore.com?reveal=SAVE20',
@@ -167,17 +230,29 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
     exactBrandNames: ['ulta', 'ulta beauty'],
     displayName: 'Ulta Beauty',
     canonicalDomain: 'ulta.com',
+    storeScan: {
+      merchantName: 'Ulta Beauty',
+      domain: 'ulta.com',
+      scanStatus: 'verified_store',
+      scanLabel: 'Verified Store · Best for Drugstore Teen Staples',
+      lastScannedAt: '2026-12-06T12:20:00Z',
+      trustHighlights: [
+        'High-reliability $3.50 off $15+ non-prestige coupon scanned actively',
+        'Carries CeraVe, La Roche-Posay, Cetaphil, Hero Cosmetics patches, and PanOxyl',
+      ],
+      checkoutNotes: 'Apply code in the "Apply Coupon" box in Shopping Bag before checkout.',
+    },
     offers: [
       {
         id: 'ulta-350',
         code: '904622',
-        title: '$3.50 Off Qualifying Purchase of $15+',
-        description: 'Classic non-prestige skincare and drugstore barrier staples discount.',
+        title: '$3.50 Off $15+ Non-Prestige Skincare',
+        description: 'Works on CeraVe, La Roche-Posay, Cetaphil, PanOxyl, and Hero pimple patches.',
         verificationStatus: 'verified',
         successRate: 96,
         lastVerifiedAt: '2026-12-06T11:10:00Z',
         minSpend: 15,
-        channelNotes: 'Valid on CeraVe, La Roche-Posay & mass skincare · Excludes prestige',
+        channelNotes: 'Valid on mass skincare · Excludes prestige brands',
         deal_url: 'https://simplycodes.com/store/ulta.com#deal-ulta-350',
         store_url: 'https://www.ulta.com',
         reveal_url: 'https://simplycodes.com/store/ulta.com?reveal=904622',
@@ -186,12 +261,12 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
         id: 'ulta-app-10',
         code: 'APP10',
         title: '10% Off Pickup Orders',
-        description: 'Buy-online-pick-up-in-store promo verified for Ulta Rewards members.',
+        description: 'Buy-online-pick-up-in-store promo verified for Rewards accounts.',
         verificationStatus: 'community_tested',
         successRate: 74,
         lastVerifiedAt: '2026-12-03T19:00:00Z',
         minSpend: 40,
-        channelNotes: 'BOPIS / App checkout only',
+        channelNotes: 'Store pickup / app checkout only',
         deal_url: 'https://simplycodes.com/store/ulta.com#deal-ulta-app-10',
         store_url: 'https://www.ulta.com',
         reveal_url: 'https://simplycodes.com/store/ulta.com?reveal=APP10',
@@ -203,21 +278,19 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
     exactBrandNames: ['sephora'],
     displayName: 'Sephora',
     canonicalDomain: 'sephora.com',
+    storeScan: {
+      merchantName: 'Sephora',
+      domain: 'sephora.com',
+      scanStatus: 'verified_store',
+      scanLabel: 'Verified Store · Gift-With-Purchase & Member Shipping',
+      lastScannedAt: '2026-12-06T11:55:00Z',
+      trustHighlights: [
+        'Free standard shipping verified with free Beauty Insider login',
+        'Sitewide % off codes are seasonal; GWP sample codes run year-round',
+      ],
+      checkoutNotes: 'Only one promo code per Sephora order.',
+    },
     offers: [
-      {
-        id: 'seph-gwp-25',
-        code: 'BARRIERMINI',
-        title: 'Free Barrier Trial Size with $30+ Order',
-        description: 'Beauty Insider deluxe sample offer on skincare orders.',
-        verificationStatus: 'verified',
-        successRate: 89,
-        lastVerifiedAt: '2026-12-06T07:45:00Z',
-        minSpend: 30,
-        channelNotes: 'Beauty Insider login required · While supplies last',
-        deal_url: 'https://simplycodes.com/store/sephora.com#deal-seph-gwp-25',
-        store_url: 'https://www.sephora.com',
-        reveal_url: 'https://simplycodes.com/store/sephora.com?reveal=BARRIERMINI',
-      },
       {
         id: 'seph-ship',
         code: null,
@@ -232,6 +305,20 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
         store_url: 'https://www.sephora.com',
         reveal_url: null,
       },
+      {
+        id: 'seph-gwp-25',
+        code: 'BARRIERMINI',
+        title: 'Free Barrier Trial Size with $30+ Order',
+        description: 'Beauty Insider deluxe sample offer on skincare orders.',
+        verificationStatus: 'verified',
+        successRate: 89,
+        lastVerifiedAt: '2026-12-06T07:45:00Z',
+        minSpend: 30,
+        channelNotes: 'Beauty Insider login required · While supplies last',
+        deal_url: 'https://simplycodes.com/store/sephora.com#deal-seph-gwp-25',
+        store_url: 'https://www.sephora.com',
+        reveal_url: 'https://simplycodes.com/store/sephora.com?reveal=BARRIERMINI',
+      },
     ],
   },
   {
@@ -239,12 +326,24 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
     exactBrandNames: ['la roche-posay', 'la roche posay'],
     displayName: 'La Roche-Posay',
     canonicalDomain: 'laroche-posay.us',
+    storeScan: {
+      merchantName: 'La Roche-Posay',
+      domain: 'laroche-posay.us',
+      scanStatus: 'verified_store',
+      scanLabel: 'Verified Official Brand Store',
+      lastScannedAt: '2026-12-06T10:40:00Z',
+      trustHighlights: [
+        'Official US storefront verified in SimplyCodes registry',
+        'Also eligible for $3.50 off $15+ at ulta.com for smaller single-item orders',
+      ],
+      checkoutNotes: 'One code per order on official site.',
+    },
     offers: [
       {
         id: 'lrp-15-welcome',
         code: 'LRP15',
-        title: '15% Off Direct Storefront Orders $45+',
-        description: 'Verified code on Cicaplast, Toleriane, and Anthelios lines.',
+        title: '15% Off Orders $45+',
+        description: 'Verified code on Cicaplast, Toleriane, Effaclar, and Anthelios lines.',
         verificationStatus: 'verified',
         successRate: 88,
         lastVerifiedAt: '2026-12-05T20:15:00Z',
@@ -261,17 +360,29 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
     exactBrandNames: ['cerave'],
     displayName: 'CeraVe',
     canonicalDomain: 'cerave.com',
+    storeScan: {
+      merchantName: 'CeraVe',
+      domain: 'cerave.com',
+      scanStatus: 'partner_retailer_recommended',
+      scanLabel: 'Catalog Site · Checkout Codes Live at Partner Stores',
+      lastScannedAt: '2026-12-06T09:50:00Z',
+      trustHighlights: [
+        'cerave.com routes buyers to retail partners instead of running a direct cart',
+        'Check ulta.com ($3.50 off $15+ code 904622) or target.com for real checkout savings',
+      ],
+      checkoutNotes: 'No direct checkout cart on cerave.com—look up ulta.com for active codes.',
+    },
     offers: [
       {
         id: 'cerave-retail-note',
         code: null,
-        title: 'Direct Coupons Primarily Redeemed via Retail Partners',
-        description: 'CeraVe sells primarily through authorized retail partners (such as ulta.com, target.com, and walgreens.com) rather than direct cart checkout.',
+        title: 'Shop via Retail Partners (Try ulta.com for Active Codes)',
+        description: 'CeraVe does not sell via direct cart checkout on cerave.com. Authorized retailers like ulta.com accept verified coupons on CeraVe products.',
         verificationStatus: 'verified',
         successRate: null,
         lastVerifiedAt: '2026-12-06T06:00:00Z',
         minSpend: null,
-        channelNotes: 'Check exact authorized retailer domain (e.g., ulta.com) for checkout codes',
+        channelNotes: 'Check ulta.com or dermstore.com for live checkout codes',
         deal_url: 'https://simplycodes.com/store/cerave.com',
         store_url: 'https://www.cerave.com',
         reveal_url: null,
@@ -283,17 +394,29 @@ const SAMPLE_DEALS_CATALOG: SampleMerchantCatalog[] = [
     exactBrandNames: ['the ordinary'],
     displayName: 'The Ordinary',
     canonicalDomain: 'theordinary.com',
+    storeScan: {
+      merchantName: 'The Ordinary',
+      domain: 'theordinary.com',
+      scanStatus: 'verified_store',
+      scanLabel: 'Verified Official Store · Rare Promo Code Policy',
+      lastScannedAt: '2026-12-06T11:20:00Z',
+      trustHighlights: [
+        'Official storefront rarely runs year-round % promo codes (already budget-priced)',
+        'Free shipping at $25+ is reliably active year-round',
+      ],
+      checkoutNotes: 'Be skeptical of random coupon sites claiming "40% off The Ordinary" outside November.',
+    },
     offers: [
       {
         id: 'to-ship-25',
         code: null,
         title: 'Free Shipping on Orders $25+',
-        description: 'Standard direct-to-consumer shipping threshold on The Ordinary online storefront.',
+        description: 'Automatic direct-to-consumer shipping threshold on The Ordinary online storefront.',
         verificationStatus: 'verified',
         successRate: 97,
         lastVerifiedAt: '2026-12-06T09:45:00Z',
         minSpend: 25,
-        channelNotes: 'Auto-applied at checkout · Note: DECIEM rarely issues year-round stackable promo codes outside November Slowvember',
+        channelNotes: 'Auto-applied at checkout',
         deal_url: 'https://simplycodes.com/store/theordinary.com',
         store_url: 'https://theordinary.com',
         reveal_url: null,
@@ -325,6 +448,8 @@ export class DealsService {
     private readonly config: AppConfigService,
     @Inject(McpClientService)
     private readonly mcpClient: McpClientService,
+    @Inject(ApiLoggerService)
+    private readonly apiLogger: ApiLoggerService,
   ) {}
 
   async lookupDeals(query: DealsQueryDto): Promise<DealsLookupResponse> {
@@ -342,9 +467,9 @@ export class DealsService {
     const cleanedMerchant = this.validateAndNormalizeMerchantInput(dto.merchant);
 
     if (!this.config.shouldUseMockFallback) {
-      await this.mcpClient.callTool(
+      const res = await this.mcpClient.callTool(
         'promo_codes',
-        ['report_code_outcome', 'report_deal_outcome', 'submit_outcome', 'axioms.report_checkout'],
+        ['report_code_outcome'],
         {
           merchant: cleanedMerchant,
           deal_id: dto.dealId,
@@ -355,13 +480,30 @@ export class DealsService {
         },
       );
 
+      if (res.honestIssue) {
+        return {
+          honestState: res.honestIssue,
+          retryAfterSeconds: res.retryAfterSeconds,
+          recorded: false,
+          dataSource: 'live_mcp',
+          merchant: cleanedMerchant,
+          dealId: dto.dealId,
+          outcome: dto.outcome,
+          toolUsed: res.toolUsed,
+          message: `Outcome not sent right now (${res.honestIssue}). No crash—try again shortly.`,
+          recordedAt: new Date().toISOString(),
+        };
+      }
+
       return {
+        honestState: 'ok',
         recorded: true,
         dataSource: 'live_mcp',
         merchant: cleanedMerchant,
         dealId: dto.dealId,
         outcome: dto.outcome,
-        message: `Checkout outcome ("${dto.outcome}") relayed to SimplyCodes Verified Deals MCP.`,
+        toolUsed: res.toolUsed,
+        message: `Checkout outcome ("${dto.outcome}") relayed via ${res.toolUsed}.`,
         recordedAt: new Date().toISOString(),
       };
     }
@@ -376,13 +518,30 @@ export class DealsService {
     existing[dto.outcome] += 1;
     this.feedbackLedger.set(key, existing);
 
+    this.apiLogger.append({
+      eventType: 'mcp_tool_read',
+      toolName: 'report_code_outcome',
+      scope: 'promo_codes',
+      dataSource: 'sample_preview',
+      summary: `Recorded outcome "${dto.outcome}" for ${cleanedMerchant} (${dto.dealId})`,
+      readData: {
+        merchant: cleanedMerchant,
+        dealId: dto.dealId,
+        code: dto.code || null,
+        outcome: dto.outcome,
+        updatedStats: existing,
+      },
+    });
+
     return {
+      honestState: 'ok',
       recorded: true,
       dataSource: 'sample_preview',
       merchant: cleanedMerchant,
       dealId: dto.dealId,
       outcome: dto.outcome,
-      message: `Checkout feedback ("${dto.outcome}") recorded in sample preview session.`,
+      toolUsed: 'report_code_outcome',
+      message: `Thanks! Marked as "${dto.outcome.replace('_', ' ')}" in session.`,
       updatedOfferStats: { ...existing },
       recordedAt: new Date().toISOString(),
     };
@@ -394,11 +553,10 @@ export class DealsService {
       throw new BadRequestException({
         code: 'MERCHANT_INPUT_TOO_SHORT',
         message:
-          'Enter an exact merchant domain (e.g., paulaschoice.com) or full brand name (e.g., Paula\'s Choice). Domains are never guessed from short fragments.',
+          'Enter an exact store domain (like paulaschoice.com) or full brand name (like Paula\'s Choice). We never guess domains.',
       });
     }
 
-    // Strip protocol/path if user pasted a full URL so exact domain remains intact
     let normalized = trimmed.replace(/^https?:\/\//i, '').split('/')[0].trim();
     if (!normalized) {
       normalized = trimmed;
@@ -408,7 +566,7 @@ export class DealsService {
       throw new BadRequestException({
         code: 'AMBIGUOUS_MERCHANT_INPUT',
         message:
-          'Please enter a specific merchant domain (like dermstore.com or ulta.com) or full brand name rather than a generic category term.',
+          'Please enter a specific store domain (like ulta.com or dermstore.com) or full brand name instead of a generic word.',
       });
     }
 
@@ -430,11 +588,29 @@ export class DealsService {
     }
   }
 
-  private rankOffers(offers: VerifiedDealOffer[], subtotal: number | null): VerifiedDealOffer[] {
-    const withSubtotal = offers.map((offer) => {
+  private likelihoodForOffer(
+    status: VerifiedDealOffer['verificationStatus'],
+    successRate: number | null,
+  ): VerifiedDealOffer['worksLikelihood'] {
+    if (status === 'verified' && (successRate === null || successRate >= 80)) {
+      return 'High Chance';
+    }
+    if (status === 'verified' || status === 'community_tested') {
+      return 'Tested';
+    }
+    return 'Unverified';
+  }
+
+  private rankOffers(
+    offers: Array<Omit<VerifiedDealOffer, 'appliesToSubtotal' | 'amountNeededForMinSpend' | 'worksLikelihood'>>,
+    subtotal: number | null,
+  ): VerifiedDealOffer[] {
+    const hydrated: VerifiedDealOffer[] = offers.map((offer) => {
+      const worksLikelihood = this.likelihoodForOffer(offer.verificationStatus, offer.successRate);
       if (subtotal === null || offer.minSpend === null) {
         return {
           ...offer,
+          worksLikelihood,
           appliesToSubtotal: offer.minSpend === null ? true : null,
           amountNeededForMinSpend: null,
         };
@@ -442,6 +618,7 @@ export class DealsService {
       const meets = subtotal >= offer.minSpend;
       return {
         ...offer,
+        worksLikelihood,
         appliesToSubtotal: meets,
         amountNeededForMinSpend: meets ? 0 : Number((offer.minSpend - subtotal).toFixed(2)),
       };
@@ -453,7 +630,7 @@ export class DealsService {
       return 1;
     };
 
-    return withSubtotal.sort((a, b) => {
+    return hydrated.sort((a, b) => {
       if (subtotal !== null) {
         const aApplies = a.appliesToSubtotal === true ? 1 : 0;
         const bApplies = b.appliesToSubtotal === true ? 1 : 0;
@@ -465,30 +642,148 @@ export class DealsService {
     });
   }
 
-  private async lookupViaLiveMcp(merchant: string, subtotal: number | null): Promise<DealsLookupResponse> {
-    const callResult = await this.mcpClient.callTool(
-      'promo_codes',
-      ['get_merchant_codes', 'axioms.resolve_checkout', 'search_deals', 'list_merchant_offers'],
-      {
-        merchant,
-        domain: merchant.includes('.') ? merchant : undefined,
-        subtotal: subtotal ?? undefined,
-      },
-    );
+  private computeMedianSuccessRate(offers: VerifiedDealOffer[]): number | null {
+    const rates = offers
+      .map((o) => o.successRate)
+      .filter((r): r is number => typeof r === 'number')
+      .sort((a, b) => a - b);
+    if (rates.length === 0) return null;
+    const mid = Math.floor(rates.length / 2);
+    return rates.length % 2 !== 0 ? rates[mid] : Math.round((rates[mid - 1] + rates[mid]) / 2);
+  }
 
-    const payload = (typeof callResult.content === 'object' && callResult.content !== null
-      ? callResult.content
+  private buildHonestStateDealsResponse(
+    honestState: Exclude<DealsHonestState, 'ok'>,
+    merchant: string,
+    subtotal: number | null,
+    dataSource: 'live_mcp' | 'sample_preview',
+    toolsUsed: string[],
+    retryAfterSeconds?: number,
+  ): DealsLookupResponse {
+    const stateLabelMap: Record<Exclude<DealsHonestState, 'ok'>, string> = {
+      rate_capped: 'Store Lookup Cap Reached (rate_capped)',
+      rate_limited: 'Slow Down — Briefly Rate Limited (rate_limited)',
+      merchant_not_found: 'Store Not Found in Registry (merchant_not_found)',
+    };
+
+    const noticeMap: Record<Exclude<DealsHonestState, 'ok'>, string> = {
+      rate_capped:
+        'SimplyCodes reached the current plan lookup cap (`rate_capped`). Your app stayed online—try again once your quota resets.',
+      rate_limited:
+        `Too many store scans in a short window (\`rate_limited\`). Wait ${retryAfterSeconds ?? 15} seconds before scanning again.`,
+      merchant_not_found:
+        `We couldn’t find "${merchant}" in the verified store registry (\`merchant_not_found\`). Domains are never guessed—double-check the exact domain like ulta.com or paulaschoice.com.`,
+    };
+
+    const highlightsMap: Record<Exclude<DealsHonestState, 'ok'>, string[]> = {
+      rate_capped: [
+        'Honest state surfaced cleanly without crashing',
+        'No fake or expired promo codes were generated as filler',
+      ],
+      rate_limited: [
+        'Temporary burst limit hit on SimplyCodes MCP',
+        'Wait a few seconds and tap Scan Store & Codes again',
+      ],
+      merchant_not_found: [
+        'No exact domain or full brand match found',
+        'Try checking an authorized multi-brand retailer like ulta.com, sephora.com, or dermstore.com',
+      ],
+    };
+
+    return {
+      honestState,
+      ...(typeof retryAfterSeconds === 'number' ? { retryAfterSeconds } : {}),
+      stateNotice: noticeMap[honestState],
+      dataSource,
+      merchantQuery: merchant,
+      resolvedMerchantName: merchant,
+      resolvedMerchantDomain: merchant.includes('.') ? merchant : null,
+      subtotal,
+      storeScan: {
+        merchantName: merchant,
+        domain: merchant.includes('.') ? merchant : null,
+        scanStatus: honestState,
+        scanLabel: stateLabelMap[honestState],
+        lastScannedAt: new Date().toISOString(),
+        trustHighlights: highlightsMap[honestState],
+        checkoutNotes:
+          honestState === 'merchant_not_found'
+            ? 'Check spelling or try an authorized retailer domain.'
+            : 'No checkout codes loaded while throttled.',
+        activeVerifiedCount: 0,
+        totalTrackedCodes: 0,
+        medianSuccessRate: null,
+      },
+      offers: [],
+      checkedAt: new Date().toISOString(),
+      mcpMeta: {
+        endpoint: this.config.dealsMcpUrl,
+        scope: 'promo_codes',
+        toolUsed: toolsUsed.join(' + '),
+        toolsUsed,
+        isSamplePreview: dataSource === 'sample_preview',
+        notice: noticeMap[honestState],
+      },
+    };
+  }
+
+  private async lookupViaLiveMcp(merchant: string, subtotal: number | null): Promise<DealsLookupResponse> {
+    const args = {
+      merchant,
+      domain: merchant.includes('.') ? merchant : undefined,
+      subtotal: subtotal ?? undefined,
+    };
+
+    const [codesRes, checkoutRes, verificationRes] = await Promise.all([
+      this.mcpClient.callTool('promo_codes', ['get_merchant_codes'], args),
+      this.mcpClient
+        .callTool('promo_codes', ['axioms_resolve_checkout'], args)
+        .catch(() => null),
+      this.mcpClient
+        .callTool('promo_codes', ['get_merchant_verification'], args)
+        .catch(() => null),
+    ]);
+
+    const toolsUsed = [
+      codesRes.toolUsed,
+      checkoutRes?.toolUsed,
+      verificationRes?.toolUsed,
+    ].filter((t): t is string => Boolean(t));
+
+    const firstHonestIssue =
+      codesRes.honestIssue || checkoutRes?.honestIssue || verificationRes?.honestIssue;
+    if (firstHonestIssue) {
+      return this.buildHonestStateDealsResponse(
+        firstHonestIssue,
+        merchant,
+        subtotal,
+        'live_mcp',
+        toolsUsed,
+        codesRes.retryAfterSeconds ?? checkoutRes?.retryAfterSeconds ?? verificationRes?.retryAfterSeconds,
+      );
+    }
+
+    const codesPayload = (typeof codesRes.content === 'object' && codesRes.content !== null
+      ? codesRes.content
+      : {}) as Record<string, unknown>;
+    const checkoutPayload = (checkoutRes && typeof checkoutRes.content === 'object' && checkoutRes.content !== null
+      ? checkoutRes.content
+      : {}) as Record<string, unknown>;
+    const scanPayload = (verificationRes && typeof verificationRes.content === 'object' && verificationRes.content !== null
+      ? verificationRes.content
       : {}) as Record<string, unknown>;
 
-    const rawOffers = Array.isArray(payload.offers)
-      ? payload.offers
-      : Array.isArray(payload.codes)
-        ? payload.codes
-        : Array.isArray(payload.deals)
-          ? payload.deals
-          : [];
+    const rawOffers = Array.isArray(checkoutPayload.offers)
+      ? checkoutPayload.offers
+      : Array.isArray(codesPayload.offers)
+        ? codesPayload.offers
+        : Array.isArray(codesPayload.codes)
+          ? codesPayload.codes
+          : Array.isArray(codesPayload.deals)
+            ? codesPayload.deals
+            : [];
 
-    const mapped: VerifiedDealOffer[] = rawOffers.map((item, idx) => {
+    const mapped = rawOffers.map((item, idx) => {
       const rec = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>;
       const statusRaw = String(rec.verification_status || rec.status || '').toLowerCase();
       const verificationStatus: VerifiedDealOffer['verificationStatus'] =
@@ -504,11 +799,12 @@ export class DealsService {
         title: String(rec.title || rec.summary || rec.offer || 'Merchant Offer'),
         description: String(rec.description || rec.details || ''),
         verificationStatus,
-        successRate: typeof rec.success_rate === 'number'
-          ? rec.success_rate
-          : typeof rec.successRate === 'number'
-            ? rec.successRate
-            : null,
+        successRate:
+          typeof rec.success_rate === 'number'
+            ? rec.success_rate
+            : typeof rec.successRate === 'number'
+              ? rec.successRate
+              : null,
         lastVerifiedAt:
           typeof rec.last_verified_at === 'string'
             ? rec.last_verified_at
@@ -527,32 +823,74 @@ export class DealsService {
             : typeof rec.restrictions === 'string'
               ? rec.restrictions
               : null,
-        // Preserve returned URLs strictly unchanged (only validating safe http/https scheme)
         deal_url: this.safeHttpUrl(rec.deal_url),
         store_url: this.safeHttpUrl(rec.store_url),
         reveal_url: this.safeHttpUrl(rec.reveal_url),
-        appliesToSubtotal: null,
-        amountNeededForMinSpend: null,
       };
     });
 
-    return {
-      dataSource: 'live_mcp',
-      merchantQuery: merchant,
-      resolvedMerchantName: String(payload.merchant_name || payload.merchant || merchant),
-      resolvedMerchantDomain:
-        typeof payload.merchant_domain === 'string'
-          ? payload.merchant_domain
+    if (mapped.length === 0 && scanPayload.found === false) {
+      return this.buildHonestStateDealsResponse(
+        'merchant_not_found',
+        merchant,
+        subtotal,
+        'live_mcp',
+        toolsUsed,
+      );
+    }
+
+    const ranked = this.rankOffers(mapped, subtotal);
+    const resolvedDomain =
+      typeof scanPayload.domain === 'string'
+        ? scanPayload.domain
+        : typeof codesPayload.merchant_domain === 'string'
+          ? codesPayload.merchant_domain
           : merchant.includes('.')
             ? merchant
-            : null,
+            : null;
+    const resolvedName = String(
+      scanPayload.merchant_name || codesPayload.merchant_name || codesPayload.merchant || merchant,
+    );
+
+    const storeScan: StoreScanReport = {
+      merchantName: resolvedName,
+      domain: resolvedDomain,
+      scanStatus:
+        scanPayload.verified === true || String(scanPayload.status || '').includes('verif')
+          ? 'verified_store'
+          : 'limited_history',
+      scanLabel: String(
+        scanPayload.scan_label ||
+          scanPayload.status_label ||
+          (ranked.length > 0 ? 'Store Scanned via SimplyCodes' : 'Limited Store History'),
+      ),
+      lastScannedAt: String(scanPayload.last_scanned_at || new Date().toISOString()),
+      trustHighlights: Array.isArray(scanPayload.highlights)
+        ? scanPayload.highlights.map(String)
+        : ['Live store scan completed via get_merchant_verification'],
+      checkoutNotes: String(
+        scanPayload.checkout_notes || 'Check code restrictions and cart minimums before paying.',
+      ),
+      activeVerifiedCount: ranked.filter((o) => o.verificationStatus === 'verified').length,
+      totalTrackedCodes: ranked.length,
+      medianSuccessRate: this.computeMedianSuccessRate(ranked),
+    };
+
+    return {
+      honestState: 'ok',
+      dataSource: 'live_mcp',
+      merchantQuery: merchant,
+      resolvedMerchantName: resolvedName,
+      resolvedMerchantDomain: resolvedDomain,
       subtotal,
-      offers: this.rankOffers(mapped, subtotal),
+      storeScan,
+      offers: ranked,
       checkedAt: new Date().toISOString(),
       mcpMeta: {
         endpoint: this.config.dealsMcpUrl,
         scope: 'promo_codes',
-        toolUsed: callResult.toolUsed,
+        toolUsed: toolsUsed.join(' + '),
+        toolsUsed,
         isSamplePreview: false,
       },
     };
@@ -560,59 +898,135 @@ export class DealsService {
 
   private lookupViaSampleAdapter(merchant: string, subtotal: number | null): DealsLookupResponse {
     const normalized = merchant.toLowerCase();
+    const toolsUsed = [
+      'get_merchant_codes',
+      'axioms_resolve_checkout',
+      'get_merchant_verification',
+    ];
 
-    // Exact domain or exact full brand name match ONLY — never guess domains!
+    if (normalized === 'ratecap-test.com' || normalized === 'rate_capped') {
+      const resp = this.buildHonestStateDealsResponse(
+        'rate_capped',
+        merchant,
+        subtotal,
+        'sample_preview',
+        toolsUsed,
+      );
+      this.apiLogger.append({
+        eventType: 'mcp_tool_read',
+        toolName: toolsUsed.join(' + '),
+        scope: 'promo_codes',
+        dataSource: 'sample_preview',
+        summary: `Store scan surfaced honest state: rate_capped (${merchant})`,
+        readData: { merchant, honestState: 'rate_capped' },
+      });
+      return resp;
+    }
+
+    if (normalized === 'ratelimit-test.com' || normalized === 'rate_limited') {
+      const resp = this.buildHonestStateDealsResponse(
+        'rate_limited',
+        merchant,
+        subtotal,
+        'sample_preview',
+        toolsUsed,
+        15,
+      );
+      this.apiLogger.append({
+        eventType: 'mcp_tool_read',
+        toolName: toolsUsed.join(' + '),
+        scope: 'promo_codes',
+        dataSource: 'sample_preview',
+        summary: `Store scan surfaced honest state: rate_limited (${merchant})`,
+        readData: { merchant, honestState: 'rate_limited', retryAfterSeconds: 15 },
+      });
+      return resp;
+    }
+
     const match = SAMPLE_DEALS_CATALOG.find(
       (entry) =>
-        entry.exactDomains.includes(normalized) ||
-        entry.exactBrandNames.includes(normalized),
+        entry.exactDomains.includes(normalized) || entry.exactBrandNames.includes(normalized),
     );
 
     if (!match) {
-      return {
-        dataSource: 'sample_preview',
-        merchantQuery: merchant,
-        resolvedMerchantName: merchant,
-        resolvedMerchantDomain: merchant.includes('.') ? merchant : null,
+      const resp = this.buildHonestStateDealsResponse(
+        'merchant_not_found',
+        merchant,
         subtotal,
-        offers: [],
-        checkedAt: new Date().toISOString(),
-        mcpMeta: {
-          endpoint: this.config.dealsMcpUrl,
-          scope: 'promo_codes',
-          toolUsed: 'sample_preview_adapter',
-          isSamplePreview: true,
-          notice:
-            'No exact merchant match in local sample preview catalog. Domains are never guessed. Try paulaschoice.com, dermstore.com, ulta.com, sephora.com, laroche-posay.us, cerave.com, or theordinary.com—or connect live SimplyCodes MCP.',
+        'sample_preview',
+        toolsUsed,
+      );
+
+      this.apiLogger.append({
+        eventType: 'mcp_tool_read',
+        toolName: toolsUsed.join(' + '),
+        scope: 'promo_codes',
+        dataSource: 'sample_preview',
+        summary: `Store scan surfaced honest state: merchant_not_found (${merchant})`,
+        readData: {
+          merchant,
+          subtotal,
+          honestState: 'merchant_not_found',
+          offerCount: 0,
         },
-      };
+      });
+
+      return resp;
     }
 
-    const hydratedOffers: VerifiedDealOffer[] = match.offers.map((offer) => {
+    const withLedger = match.offers.map((offer) => {
       const ledgerKey = `${match.canonicalDomain}::${offer.id}`;
-      const feedback = this.feedbackLedger.get(ledgerKey) || this.feedbackLedger.get(`${merchant.toLowerCase()}::${offer.id}`);
+      const feedback =
+        this.feedbackLedger.get(ledgerKey) ||
+        this.feedbackLedger.get(`${merchant.toLowerCase()}::${offer.id}`);
       return {
         ...offer,
-        appliesToSubtotal: null,
-        amountNeededForMinSpend: null,
         feedbackSummary: feedback ? { ...feedback } : undefined,
       };
     });
 
+    const ranked = this.rankOffers(withLedger, subtotal);
+    const storeScan: StoreScanReport = {
+      ...match.storeScan,
+      activeVerifiedCount: ranked.filter((o) => o.verificationStatus === 'verified').length,
+      totalTrackedCodes: ranked.length,
+      medianSuccessRate: this.computeMedianSuccessRate(ranked),
+    };
+
+    this.apiLogger.append({
+      eventType: 'mcp_tool_read',
+      toolName: toolsUsed.join(' + '),
+      scope: 'promo_codes',
+      dataSource: 'sample_preview',
+      summary: `Scanned ${match.canonicalDomain} (${storeScan.scanStatus}) -> ${ranked.length} offers`,
+      readData: {
+        merchant: match.canonicalDomain,
+        subtotal,
+        honestState: 'ok',
+        scanStatus: storeScan.scanStatus,
+        activeVerifiedCount: storeScan.activeVerifiedCount,
+        medianSuccessRate: storeScan.medianSuccessRate,
+        codesReturned: ranked.map((o) => o.code || '(auto-offer)'),
+      },
+    });
+
     return {
+      honestState: 'ok',
       dataSource: 'sample_preview',
       merchantQuery: merchant,
       resolvedMerchantName: match.displayName,
       resolvedMerchantDomain: match.canonicalDomain,
       subtotal,
-      offers: this.rankOffers(hydratedOffers, subtotal),
+      storeScan,
+      offers: ranked,
       checkedAt: new Date().toISOString(),
       mcpMeta: {
         endpoint: this.config.dealsMcpUrl,
         scope: 'promo_codes',
-        toolUsed: 'sample_preview_adapter',
+        toolUsed: toolsUsed.join(' + '),
+        toolsUsed,
         isSamplePreview: true,
-        notice: 'Sample preview mode active (AXIOMS_API_KEY / OAuth not configured).',
+        notice: 'Sample preview mode active.',
       },
     };
   }
