@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Controller, Get, Global, Inject, Injectable, Module, Query } from '@nestjs/common';
 
@@ -55,65 +56,87 @@ function sanitizeValue(value: unknown, depth = 0): unknown {
 export class ApiLoggerService {
   private readonly logsDir: string;
   private readonly logFilePath: string;
+  private readonly memoryEntries: ApiReadLogEntry[] = [];
+  private diskWritable = true;
 
   constructor() {
-    const baseDir = path.resolve(process.cwd(), 'logs');
-    const resolvedFile = path.resolve(baseDir, 'api-reads.log');
-    if (!resolvedFile.startsWith(baseDir + path.sep)) {
+    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+    const rootBase = isServerless ? path.resolve(os.tmpdir(), 'skinclaim-logs') : path.resolve(process.cwd(), 'logs');
+    const resolvedFile = path.resolve(rootBase, 'api-reads.log');
+    if (!resolvedFile.startsWith(rootBase + path.sep)) {
       throw new Error('Invalid log file path configuration.');
     }
-    this.logsDir = baseDir;
+    this.logsDir = rootBase;
     this.logFilePath = resolvedFile;
-    this.ensureDir();
+    this.ensureDirSafe();
   }
 
   getLogFileRelativePath(): string {
-    return 'logs/api-reads.log';
+    return process.env.VERCEL || !this.diskWritable
+      ? '/tmp/skinclaim-logs/api-reads.log'
+      : 'logs/api-reads.log';
   }
 
-  private ensureDir(): void {
-    if (!fs.existsSync(this.logsDir)) {
-      fs.mkdirSync(this.logsDir, { recursive: true });
+  private ensureDirSafe(): void {
+    try {
+      if (!fs.existsSync(this.logsDir)) {
+        fs.mkdirSync(this.logsDir, { recursive: true });
+      }
+    } catch {
+      this.diskWritable = false;
     }
   }
 
   append(entry: Omit<ApiReadLogEntry, 'timestamp'>): void {
+    const fullEntry: ApiReadLogEntry = {
+      timestamp: new Date().toISOString(),
+      ...entry,
+      readData: entry.readData
+        ? (sanitizeValue(entry.readData) as Record<string, unknown>)
+        : undefined,
+    };
+
+    this.memoryEntries.push(fullEntry);
+    if (this.memoryEntries.length > 100) {
+      this.memoryEntries.shift();
+    }
+
+    if (!this.diskWritable) return;
     try {
-      this.ensureDir();
-      const fullEntry: ApiReadLogEntry = {
-        timestamp: new Date().toISOString(),
-        ...entry,
-        readData: entry.readData
-          ? (sanitizeValue(entry.readData) as Record<string, unknown>)
-          : undefined,
-      };
-      fs.appendFileSync(this.logFilePath, `${JSON.stringify(fullEntry)}\n`, 'utf8');
+      this.ensureDirSafe();
+      if (this.diskWritable) {
+        fs.appendFileSync(this.logFilePath, `${JSON.stringify(fullEntry)}\n`, 'utf8');
+      }
     } catch {
-      // Never crash request handling if disk log write fails
+      this.diskWritable = false;
     }
   }
 
   readRecent(limit = 40): ApiReadLogEntry[] {
+    const safeLimit = Math.max(1, Math.min(100, Number(limit) || 40));
+
     try {
-      if (!fs.existsSync(this.logFilePath)) {
-        return [];
-      }
-      const raw = fs.readFileSync(this.logFilePath, 'utf8');
-      const lines = raw.trim().split(/\r?\n/).filter(Boolean);
-      const safeLimit = Math.max(1, Math.min(100, Number(limit) || 40));
-      const slice = lines.slice(-safeLimit).reverse();
-      const parsed: ApiReadLogEntry[] = [];
-      for (const line of slice) {
-        try {
-          parsed.push(JSON.parse(line) as ApiReadLogEntry);
-        } catch {
-          // Skip malformed log lines
+      if (this.diskWritable && fs.existsSync(this.logFilePath)) {
+        const raw = fs.readFileSync(this.logFilePath, 'utf8');
+        const lines = raw.trim().split(/\r?\n/).filter(Boolean);
+        const slice = lines.slice(-safeLimit).reverse();
+        const parsed: ApiReadLogEntry[] = [];
+        for (const line of slice) {
+          try {
+            parsed.push(JSON.parse(line) as ApiReadLogEntry);
+          } catch {
+            // Skip malformed log lines
+          }
+        }
+        if (parsed.length > 0) {
+          return parsed;
         }
       }
-      return parsed;
     } catch {
-      return [];
+      // Fall back to in-memory buffer
     }
+
+    return [...this.memoryEntries].slice(-safeLimit).reverse();
   }
 }
 
