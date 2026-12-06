@@ -1,0 +1,6 @@
+{
+  "name": "SkinClaim & Code",
+  "description": "Evaluate facial care product claims with Axioms.ai Truth & Verification and find verified checkout offers via SimplyCodes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
