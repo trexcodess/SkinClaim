@@ -472,11 +472,10 @@ export class DealsService {
         ['report_code_outcome'],
         {
           merchant: cleanedMerchant,
-          deal_id: dto.dealId,
-          code: dto.code,
+          code_ref: dto.dealId,
           outcome: dto.outcome,
-          subtotal: dto.subtotal,
-          notes: dto.notes,
+          ...(typeof dto.subtotal === 'number' ? { order_value: dto.subtotal } : {}),
+          ...(dto.notes ? { notes: dto.notes } : {}),
         },
       );
 
@@ -727,31 +726,73 @@ export class DealsService {
     };
   }
 
-  private async lookupViaLiveMcp(merchant: string, subtotal: number | null): Promise<DealsLookupResponse> {
-    const args = {
-      merchant,
-      domain: merchant.includes('.') ? merchant : undefined,
-      subtotal: subtotal ?? undefined,
-    };
+  private extractMerchantInfo(
+    payload: Record<string, unknown>,
+    fallbackMerchant: string,
+  ): { name: string | null; domain: string | null } {
+    const raw = payload.merchant;
+    if (raw && typeof raw === 'object') {
+      const m = raw as Record<string, unknown>;
+      const name = typeof m.name === 'string' && m.name.trim() ? m.name.trim() : null;
+      const slug = typeof m.slug === 'string' && m.slug.trim() ? m.slug.trim() : null;
+      let domainHost: string | null = slug;
+      if (!domainHost && typeof m.domain === 'string' && m.domain.trim()) {
+        try {
+          domainHost = new URL(m.domain).hostname.replace(/^www\./, '');
+        } catch {
+          domainHost = m.domain.trim();
+        }
+      }
+      return { name, domain: domainHost };
+    }
+    const name =
+      typeof payload.merchant_name === 'string' && payload.merchant_name.trim()
+        ? payload.merchant_name.trim()
+        : typeof raw === 'string' && raw.trim()
+          ? raw.trim()
+          : null;
+    const domain =
+      typeof payload.merchant_domain === 'string' && payload.merchant_domain.trim()
+        ? payload.merchant_domain.trim()
+        : typeof payload.domain === 'string' && payload.domain.trim()
+          ? payload.domain.trim()
+          : fallbackMerchant.includes('.')
+            ? fallbackMerchant
+            : null;
+    return { name, domain };
+  }
 
+  private async lookupViaLiveMcp(merchant: string, subtotal: number | null): Promise<DealsLookupResponse> {
     const [codesRes, checkoutRes, verificationRes] = await Promise.all([
-      this.mcpClient.callTool('promo_codes', ['get_merchant_codes'], args),
       this.mcpClient
-        .callTool('promo_codes', ['axioms_resolve_checkout'], args)
+        .callTool('promo_codes', ['get_merchant_codes'], { merchant, limit: 10 })
         .catch(() => null),
       this.mcpClient
-        .callTool('promo_codes', ['get_merchant_verification'], args)
+        .callTool('promo_codes', ['axioms_resolve_checkout'], { merchant, limit: 5 })
+        .catch(() => null),
+      this.mcpClient
+        .callTool('promo_codes', ['get_merchant_verification'], { merchant })
         .catch(() => null),
     ]);
 
     const toolsUsed = [
-      codesRes.toolUsed,
+      codesRes?.toolUsed,
       checkoutRes?.toolUsed,
       verificationRes?.toolUsed,
     ].filter((t): t is string => Boolean(t));
 
+    if (!codesRes && !checkoutRes && !verificationRes) {
+      return this.buildHonestStateDealsResponse(
+        'rate_limited',
+        merchant,
+        subtotal,
+        'live_mcp',
+        ['get_merchant_codes', 'axioms_resolve_checkout', 'get_merchant_verification'],
+      );
+    }
+
     const firstHonestIssue =
-      codesRes.honestIssue || checkoutRes?.honestIssue || verificationRes?.honestIssue;
+      codesRes?.honestIssue || checkoutRes?.honestIssue || verificationRes?.honestIssue;
     if (firstHonestIssue) {
       return this.buildHonestStateDealsResponse(
         firstHonestIssue,
@@ -759,19 +800,26 @@ export class DealsService {
         subtotal,
         'live_mcp',
         toolsUsed,
-        codesRes.retryAfterSeconds ?? checkoutRes?.retryAfterSeconds ?? verificationRes?.retryAfterSeconds,
+        codesRes?.retryAfterSeconds ??
+          checkoutRes?.retryAfterSeconds ??
+          verificationRes?.retryAfterSeconds,
       );
     }
 
-    const codesPayload = (typeof codesRes.content === 'object' && codesRes.content !== null
+    const codesPayload = (codesRes && typeof codesRes.content === 'object' && codesRes.content !== null
       ? codesRes.content
       : {}) as Record<string, unknown>;
-    const checkoutPayload = (checkoutRes && typeof checkoutRes.content === 'object' && checkoutRes.content !== null
+    const checkoutRoot = (checkoutRes && typeof checkoutRes.content === 'object' && checkoutRes.content !== null
       ? checkoutRes.content
       : {}) as Record<string, unknown>;
+    const checkoutPayload = (checkoutRoot.simplycodes && typeof checkoutRoot.simplycodes === 'object'
+      ? checkoutRoot.simplycodes
+      : checkoutRoot) as Record<string, unknown>;
     const scanPayload = (verificationRes && typeof verificationRes.content === 'object' && verificationRes.content !== null
       ? verificationRes.content
       : {}) as Record<string, unknown>;
+
+    const checkoutLink = this.safeHttpUrl(checkoutRoot.checkout_link);
 
     const rawOffers = Array.isArray(checkoutPayload.offers)
       ? checkoutPayload.offers
@@ -786,25 +834,51 @@ export class DealsService {
     const mapped = rawOffers.map((item, idx) => {
       const rec = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>;
       const statusRaw = String(rec.verification_status || rec.status || '').toLowerCase();
+      const confidence = typeof rec.confidence === 'number' ? rec.confidence : null;
       const verificationStatus: VerifiedDealOffer['verificationStatus'] =
-        statusRaw.includes('verif') || rec.verified === true
+        rec.verified === true || statusRaw.includes('verif') || statusRaw === 'green'
           ? 'verified'
-          : statusRaw.includes('comm') || statusRaw.includes('test')
+          : statusRaw === 'yellow' ||
+              statusRaw.includes('comm') ||
+              statusRaw.includes('test') ||
+              (confidence !== null && confidence >= 0.5)
             ? 'community_tested'
             : 'unverified';
 
+      const rawRate =
+        typeof rec.success_rate === 'number'
+          ? rec.success_rate
+          : typeof rec.successRate === 'number'
+            ? rec.successRate
+            : null;
+      const normalizedRate =
+        rawRate === null
+          ? null
+          : rawRate > 0 && rawRate <= 1
+            ? Math.round(rawRate * 100)
+            : Math.round(rawRate);
+
+      const attempts = typeof rec.attempts === 'number' ? rec.attempts : null;
+      const tests = typeof rec.checkout_tests === 'number' ? rec.checkout_tests : null;
+      const offerType = typeof rec.offer_type === 'string' ? rec.offer_type : null;
+      const fallbackDesc = [
+        offerType ? `Type: ${offerType}` : '',
+        tests !== null ? `${tests} checkout test${tests === 1 ? '' : 's'} recorded` : '',
+        attempts !== null && tests === null ? `${attempts} attempts` : '',
+        rec.action_kind === 'reveal_code'
+          ? 'Reveal code via SimplyCodes link to view full promo string at checkout.'
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
       return {
-        id: String(rec.id || rec.deal_id || `offer-${idx + 1}`),
+        id: String(rec.code_ref || rec.id || rec.deal_id || `offer-${idx + 1}`),
         code: typeof rec.code === 'string' && rec.code.trim() ? rec.code.trim() : null,
         title: String(rec.title || rec.summary || rec.offer || 'Merchant Offer'),
-        description: String(rec.description || rec.details || ''),
+        description: String(rec.description || rec.details || fallbackDesc),
         verificationStatus,
-        successRate:
-          typeof rec.success_rate === 'number'
-            ? rec.success_rate
-            : typeof rec.successRate === 'number'
-              ? rec.successRate
-              : null,
+        successRate: normalizedRate,
         lastVerifiedAt:
           typeof rec.last_verified_at === 'string'
             ? rec.last_verified_at
@@ -822,8 +896,10 @@ export class DealsService {
             ? rec.channel_notes
             : typeof rec.restrictions === 'string'
               ? rec.restrictions
-              : null,
-        deal_url: this.safeHttpUrl(rec.deal_url),
+              : rec.action_kind === 'reveal_code'
+                ? 'Explorer tier reveal link — click Reveal URL to unlock code cleanly'
+                : null,
+        deal_url: this.safeHttpUrl(rec.deal_url) || (idx === 0 ? checkoutLink : null),
         store_url: this.safeHttpUrl(rec.store_url),
         reveal_url: this.safeHttpUrl(rec.reveal_url),
       };
@@ -840,40 +916,75 @@ export class DealsService {
     }
 
     const ranked = this.rankOffers(mapped, subtotal);
+
+    const scanMerchant = this.extractMerchantInfo(scanPayload, merchant);
+    const codesMerchant = this.extractMerchantInfo(codesPayload, merchant);
+    const checkoutMerchant = this.extractMerchantInfo(checkoutPayload, merchant);
+
+    const resolvedName =
+      scanMerchant.name || codesMerchant.name || checkoutMerchant.name || merchant;
     const resolvedDomain =
-      typeof scanPayload.domain === 'string'
-        ? scanPayload.domain
-        : typeof codesPayload.merchant_domain === 'string'
-          ? codesPayload.merchant_domain
-          : merchant.includes('.')
-            ? merchant
+      scanMerchant.domain || codesMerchant.domain || checkoutMerchant.domain;
+
+    const rawVerdict = String(scanPayload.verdict || checkoutPayload.verdict || '').toUpperCase();
+    const scanStatus: StoreScanReport['scanStatus'] =
+      rawVerdict === 'VERIFIED_OK'
+        ? 'verified_store'
+        : rawVerdict === 'CONFIDENT_NO' || rawVerdict === 'UNTESTED' || rawVerdict === 'WITHHELD'
+          ? 'limited_history'
+          : scanPayload.verified === true
+            ? 'verified_store'
+            : 'limited_history';
+
+    const workingRateRaw =
+      typeof scanPayload.working_rate === 'number' ? scanPayload.working_rate : null;
+    const workingRatePct =
+      workingRateRaw === null
+        ? this.computeMedianSuccessRate(ranked)
+        : Number((workingRateRaw <= 1 ? workingRateRaw * 100 : workingRateRaw).toFixed(1));
+
+    const testedCount =
+      typeof scanPayload.tested_count === 'number' ? scanPayload.tested_count : ranked.length;
+    const workingCount =
+      typeof scanPayload.working_count === 'number'
+        ? scanPayload.working_count
+        : ranked.filter((o) => o.verificationStatus === 'verified').length;
+
+    const capsuleText =
+      typeof scanPayload.capsule === 'string'
+        ? scanPayload.capsule
+        : typeof codesPayload.capsule === 'string'
+          ? codesPayload.capsule
+          : typeof checkoutPayload.capsule === 'string'
+            ? checkoutPayload.capsule
             : null;
-    const resolvedName = String(
-      scanPayload.merchant_name || codesPayload.merchant_name || codesPayload.merchant || merchant,
-    );
+
+    const caveats = Array.isArray(scanPayload.caveats)
+      ? scanPayload.caveats.map((c) => `Caveat: ${String(c).replace(/_/g, ' ')}`)
+      : [];
 
     const storeScan: StoreScanReport = {
       merchantName: resolvedName,
       domain: resolvedDomain,
-      scanStatus:
-        scanPayload.verified === true || String(scanPayload.status || '').includes('verif')
-          ? 'verified_store'
-          : 'limited_history',
-      scanLabel: String(
-        scanPayload.scan_label ||
-          scanPayload.status_label ||
-          (ranked.length > 0 ? 'Store Scanned via SimplyCodes' : 'Limited Store History'),
-      ),
-      lastScannedAt: String(scanPayload.last_scanned_at || new Date().toISOString()),
-      trustHighlights: Array.isArray(scanPayload.highlights)
-        ? scanPayload.highlights.map(String)
-        : ['Live store scan completed via get_merchant_verification'],
-      checkoutNotes: String(
-        scanPayload.checkout_notes || 'Check code restrictions and cart minimums before paying.',
-      ),
-      activeVerifiedCount: ranked.filter((o) => o.verificationStatus === 'verified').length,
-      totalTrackedCodes: ranked.length,
-      medianSuccessRate: this.computeMedianSuccessRate(ranked),
+      scanStatus,
+      scanLabel:
+        rawVerdict === 'VERIFIED_OK'
+          ? `VERIFIED_OK · ${workingCount} Active Offer${workingCount === 1 ? '' : 's'} Found`
+          : rawVerdict
+            ? `${rawVerdict} · Store Checked via SimplyCodes`
+            : ranked.length > 0
+              ? 'Store Scanned via SimplyCodes'
+              : 'Limited Store History',
+      lastScannedAt: String(scanPayload.last_verified_at || new Date().toISOString()),
+      trustHighlights: [
+        ...(capsuleText ? [capsuleText] : ['Live store scan completed via get_merchant_verification']),
+        ...caveats.slice(0, 2),
+      ],
+      checkoutNotes:
+        'Reveal and merchant links preserve exact SimplyCodes attribution parameters cleanly.',
+      activeVerifiedCount: workingCount,
+      totalTrackedCodes: testedCount,
+      medianSuccessRate: workingRatePct,
     };
 
     return {

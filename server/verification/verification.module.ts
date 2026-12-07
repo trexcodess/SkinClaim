@@ -628,34 +628,143 @@ export class VerificationService {
     return null;
   }
 
+  private parseTruthPackLaws(
+    rawText?: string,
+    content?: unknown,
+  ): {
+    laws: string[];
+    gates: string[];
+    consultFocus?: string;
+    isNotCovered: boolean;
+  } {
+    const obj =
+      typeof content === 'object' && content !== null
+        ? (content as Record<string, unknown>)
+        : null;
+
+    if (obj && String(obj.status || '').toLowerCase() === 'not_covered') {
+      return { laws: [], gates: [], isNotCovered: true };
+    }
+
+    const extractItems = (arr: unknown): string[] => {
+      if (!Array.isArray(arr)) return [];
+      return arr
+        .map((item) => {
+          if (typeof item === 'string') return item.trim();
+          if (item && typeof item === 'object') {
+            const rec = item as Record<string, unknown>;
+            if (typeof rec.text === 'string') return rec.text.trim();
+            if (typeof rec.rule === 'string') return rec.rule.trim();
+            if (typeof rec.summary === 'string') return rec.summary.trim();
+          }
+          return '';
+        })
+        .filter(Boolean);
+    };
+
+    const pack =
+      obj?.pack && typeof obj.pack === 'object'
+        ? (obj.pack as Record<string, unknown>)
+        : obj;
+
+    if (pack) {
+      const jsonLaws = extractItems(pack.laws);
+      const jsonGates = extractItems(pack.gates);
+      if (jsonLaws.length > 0 || jsonGates.length > 0) {
+        return {
+          laws: jsonLaws,
+          gates: jsonGates,
+          isNotCovered: false,
+        };
+      }
+    }
+
+    const text =
+      rawText ||
+      (obj && typeof obj.summary === 'string' ? obj.summary : '') ||
+      '';
+
+    if (!text) {
+      return { laws: [], gates: [], isNotCovered: false };
+    }
+
+    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const laws: string[] = [];
+    const gates: string[] = [];
+    let consultFocus: string | undefined;
+    let section: 'none' | 'laws' | 'gates' = 'none';
+
+    for (const line of lines) {
+      if (line.startsWith('CONSULT_FOCUS:')) {
+        consultFocus = line.replace(/^CONSULT_FOCUS:\s*/i, '').trim();
+        continue;
+      }
+      if (/^LAWS:/i.test(line)) {
+        section = 'laws';
+        continue;
+      }
+      if (/^(ELIMINATION[_\s]?GATES|GATES):/i.test(line)) {
+        section = 'gates';
+        continue;
+      }
+      if (line.startsWith('- ')) {
+        const cleaned = line
+          .slice(2)
+          .replace(/^\[[^\]]+\]\s*/, '')
+          .trim();
+        if (!cleaned) continue;
+        if (section === 'gates') {
+          gates.push(cleaned);
+        } else {
+          laws.push(cleaned);
+        }
+      }
+    }
+
+    return { laws, gates, consultFocus, isNotCovered: false };
+  }
+
   private async consultViaLiveMcp(dto: ConsultCategoryDto): Promise<CategoryConsultResult> {
-    const consultRes = await this.mcpClient.callTool('fact_checking', ['axioms_consult'], {
-      domain: 'facial_skincare_teens',
-      skinType: dto.skinType,
-      blemishType: dto.blemishType,
-      category: dto.category,
-      question:
-        dto.question ||
-        `What actually matters when choosing a facial ${dto.category} for ${dto.skinType} skin dealing with ${dto.blemishType}?`,
-    });
+    const blemishInfo = BLEMISH_FOCUS[dto.blemishType];
+    const baseGuide = CATEGORY_GUIDE[dto.category];
+    const consultQuestion = (
+      dto.question ||
+      `${dto.skinType} skin, ${dto.blemishType.replace('_', ' ')}, facial ${dto.category.replace('_', ' ')} ingredients barrier pore safety`
+    ).slice(0, 500);
+    const groundContext = `${dto.skinType} skin, ${dto.blemishType.replace('_', ' ')}, ${dto.category.replace('_', ' ')}`.slice(
+      0,
+      500,
+    );
+
+    const consultRes = await this.mcpClient
+      .callTool('fact_checking', ['axioms_consult'], {
+        category: 'skincare-actives',
+        question: consultQuestion,
+      })
+      .catch((err) => ({
+        toolUsed: 'axioms_consult',
+        content: { error: err instanceof Error ? err.message : 'unavailable' },
+        honestIssue: undefined as 'rate_capped' | 'rate_limited' | 'merchant_not_found' | undefined,
+        retryAfterSeconds: undefined as number | undefined,
+        rawText: undefined as string | undefined,
+      }));
 
     if (consultRes.honestIssue === 'rate_capped' || consultRes.honestIssue === 'rate_limited') {
-      const baseGuide = CATEGORY_GUIDE[dto.category];
       return {
         honestState: consultRes.honestIssue,
         retryAfterSeconds: consultRes.retryAfterSeconds,
         stateNotice:
           consultRes.honestIssue === 'rate_capped'
-            ? 'Axioms Truth & Verification reached its current lookup cap. Showing core category science rules below without crashing.'
-            : 'Axioms Truth & Verification is briefly rate-limited. Wait a moment before refreshing.',
+            ? 'Axioms Truth & Verification reached its current lookup cap (`rate_capped`). Showing core science guardrails cleanly without crashing.'
+            : 'Axioms Truth & Verification is briefly rate-limited (`rate_limited`). Wait a moment before refreshing.',
         dataSource: 'live_mcp',
         skinProfile: { skinType: dto.skinType, blemishType: dto.blemishType, category: dto.category },
-        headline: `${baseGuide.title} · ${consultRes.honestIssue.replace('_', ' ')}`,
-        whatActuallyMatters: baseGuide.matters,
+        headline: `${baseGuide.title} · ${consultRes.honestIssue}`,
+        whatActuallyMatters: [SKIN_TYPE_NOTES[dto.skinType], blemishInfo.extraMatter, ...baseGuide.matters],
         lookForIngredients: baseGuide.lookFor,
         skipOrWatchOut: baseGuide.skip,
         poreClogRisk: baseGuide.poreRisk,
-        teenRoutineTip: BLEMISH_FOCUS[dto.blemishType].tip,
+        teenRoutineTip: blemishInfo.tip,
         groundedFacts: [`Live MCP surfaced honest state: ${consultRes.honestIssue}`],
         checkedAt: new Date().toISOString(),
         mcpMeta: {
@@ -667,57 +776,67 @@ export class VerificationService {
       };
     }
 
-    const groundRes = await this.mcpClient.callTool('fact_checking', ['axioms_ground'], {
-      claim: `Category selection criteria for ${dto.category} with ${dto.skinType} skin and ${dto.blemishType}`,
-      context: { skinType: dto.skinType, blemishType: dto.blemishType, category: dto.category },
-    });
+    const groundRes = await this.mcpClient
+      .callTool('fact_checking', ['axioms_ground'], {
+        category: 'skincare-actives',
+        context: groundContext,
+      })
+      .catch((err) => ({
+        toolUsed: 'axioms_ground',
+        content: { error: err instanceof Error ? err.message : 'unavailable' },
+        honestIssue: undefined as 'rate_capped' | 'rate_limited' | 'merchant_not_found' | undefined,
+        retryAfterSeconds: undefined as number | undefined,
+        rawText: undefined as string | undefined,
+      }));
 
     const honestIssue =
       groundRes.honestIssue === 'rate_capped' || groundRes.honestIssue === 'rate_limited'
         ? groundRes.honestIssue
         : 'ok';
 
-    const consultObj = (typeof consultRes.content === 'object' && consultRes.content !== null
-      ? consultRes.content
-      : {}) as Record<string, unknown>;
-    const groundObj = (typeof groundRes.content === 'object' && groundRes.content !== null
-      ? groundRes.content
-      : {}) as Record<string, unknown>;
+    const consultPack = this.parseTruthPackLaws(consultRes.rawText, consultRes.content);
+    const groundPack = this.parseTruthPackLaws(groundRes.rawText, groundRes.content);
 
-    const baseGuide = CATEGORY_GUIDE[dto.category];
-    const blemishInfo = BLEMISH_FOCUS[dto.blemishType];
-
-    const mattersFromMcp = Array.isArray(consultObj.key_factors)
-      ? consultObj.key_factors.map(String)
-      : Array.isArray(consultObj.what_matters)
-        ? consultObj.what_matters.map(String)
-        : null;
-
-    const groundedFacts = Array.isArray(groundObj.facts)
-      ? groundObj.facts.map(String)
-      : groundRes.rawText
-        ? [groundRes.rawText]
-        : [`Grounded for ${dto.skinType} skin + ${blemishInfo.label} in ${dto.category}.`];
+    const combinedLaws = Array.from(new Set([...consultPack.laws, ...groundPack.laws])).slice(0, 4);
+    const combinedGates = Array.from(new Set([...consultPack.gates, ...groundPack.gates])).slice(0, 3);
 
     return {
       honestState: honestIssue,
       retryAfterSeconds: groundRes.retryAfterSeconds,
+      ...(honestIssue !== 'ok'
+        ? {
+            stateNotice:
+              honestIssue === 'rate_capped'
+                ? 'Axioms Truth & Verification reached its lookup cap (`rate_capped`).'
+                : 'Axioms Truth & Verification is briefly rate-limited (`rate_limited`).',
+          }
+        : {}),
       dataSource: 'live_mcp',
       skinProfile: {
         skinType: dto.skinType,
         blemishType: dto.blemishType,
         category: dto.category,
       },
-      headline: String(consultObj.headline || `${baseGuide.title} for ${dto.skinType} skin`),
-      whatActuallyMatters:
-        mattersFromMcp && mattersFromMcp.length > 0
-          ? mattersFromMcp
-          : [SKIN_TYPE_NOTES[dto.skinType], blemishInfo.extraMatter, ...baseGuide.matters],
+      headline: `${baseGuide.title} · ${dto.skinType.charAt(0).toUpperCase() + dto.skinType.slice(1)} + ${blemishInfo.label}`,
+      whatActuallyMatters: [
+        SKIN_TYPE_NOTES[dto.skinType],
+        blemishInfo.extraMatter,
+        ...(combinedLaws.length > 0 ? combinedLaws.slice(0, 2) : baseGuide.matters),
+      ],
       lookForIngredients: baseGuide.lookFor,
-      skipOrWatchOut: baseGuide.skip,
-      poreClogRisk: String(consultObj.pore_risk || baseGuide.poreRisk),
-      teenRoutineTip: String(consultObj.teen_tip || blemishInfo.tip),
-      groundedFacts,
+      skipOrWatchOut: [
+        ...baseGuide.skip,
+        ...combinedGates.map((g, i) => ({
+          label: `Axioms Rule ${i + 1}`,
+          why: g,
+        })),
+      ].slice(0, 4),
+      poreClogRisk: baseGuide.poreRisk,
+      teenRoutineTip: blemishInfo.tip,
+      groundedFacts:
+        combinedLaws.length > 0
+          ? combinedLaws
+          : [`Grounded for ${dto.skinType} skin + ${blemishInfo.label} in ${dto.category}.`],
       checkedAt: new Date().toISOString(),
       mcpMeta: {
         endpoint: this.config.truthMcpUrl,
@@ -777,84 +896,6 @@ export class VerificationService {
     });
 
     return response;
-  }
-
-  private async askViaLiveMcp(dto: AskQuestionDto): Promise<AskQuestionResult> {
-    const consultRes = await this.mcpClient.callTool('fact_checking', ['axioms_consult'], {
-      domain: 'facial_skincare_teens',
-      question: dto.question,
-      skinType: dto.skinType,
-      blemishType: dto.blemishType,
-      category: dto.category,
-    });
-
-    if (consultRes.honestIssue === 'rate_capped' || consultRes.honestIssue === 'rate_limited') {
-      return {
-        honestState: consultRes.honestIssue,
-        retryAfterSeconds: consultRes.retryAfterSeconds,
-        stateNotice:
-          consultRes.honestIssue === 'rate_capped'
-            ? 'Truth & Verification hit its lookup cap (`rate_capped`). Try again later without losing your profile.'
-            : 'Too many quick requests (`rate_limited`). Give it a few seconds and ask again.',
-        dataSource: 'live_mcp',
-        question: dto.question.trim(),
-        skinProfile: { skinType: dto.skinType, blemishType: dto.blemishType, category: dto.category },
-        answerTitle:
-          consultRes.honestIssue === 'rate_capped'
-            ? 'Daily Lookup Cap Reached'
-            : 'Briefly Rate Limited',
-        directAnswer:
-          'We received a throttle signal from Axioms.ai instead of guessing an answer. Your selected skin combo is saved.',
-        keyTakeaways: [],
-        watchOuts: [],
-        confidenceLabel: 'Service Throttled',
-        checkedAt: new Date().toISOString(),
-        mcpMeta: {
-          endpoint: this.config.truthMcpUrl,
-          scope: 'fact_checking',
-          toolsUsed: [consultRes.toolUsed],
-          isSamplePreview: false,
-        },
-      };
-    }
-
-    const groundRes = await this.mcpClient.callTool('fact_checking', ['axioms_ground'], {
-      claim: dto.question,
-      context: { skinType: dto.skinType, blemishType: dto.blemishType, category: dto.category },
-    });
-
-    const honestIssue =
-      groundRes.honestIssue === 'rate_capped' || groundRes.honestIssue === 'rate_limited'
-        ? groundRes.honestIssue
-        : 'ok';
-
-    const obj = (typeof consultRes.content === 'object' && consultRes.content !== null
-      ? consultRes.content
-      : {}) as Record<string, unknown>;
-
-    return {
-      honestState: honestIssue,
-      retryAfterSeconds: groundRes.retryAfterSeconds,
-      dataSource: 'live_mcp',
-      question: dto.question.trim(),
-      skinProfile: { skinType: dto.skinType, blemishType: dto.blemishType, category: dto.category },
-      answerTitle: String(obj.title || 'Grounded Skincare Answer'),
-      directAnswer: String(
-        obj.answer || obj.summary || consultRes.rawText || groundRes.rawText || 'Question evaluated via Axioms MCP.',
-      ),
-      keyTakeaways: Array.isArray(obj.takeaways)
-        ? obj.takeaways.map(String)
-        : [SKIN_TYPE_NOTES[dto.skinType], BLEMISH_FOCUS[dto.blemishType].extraMatter],
-      watchOuts: Array.isArray(obj.watch_outs) ? obj.watch_outs.map(String) : [],
-      confidenceLabel: honestIssue === 'ok' ? 'Grounded Science' : 'Service Throttled',
-      checkedAt: new Date().toISOString(),
-      mcpMeta: {
-        endpoint: this.config.truthMcpUrl,
-        scope: 'fact_checking',
-        toolsUsed: [consultRes.toolUsed, groundRes.toolUsed],
-        isSamplePreview: false,
-      },
-    };
   }
 
   private askViaSampleAdapter(dto: AskQuestionDto): AskQuestionResult {
@@ -970,6 +1011,140 @@ export class VerificationService {
     return result;
   }
 
+  private async askViaLiveMcp(dto: AskQuestionDto): Promise<AskQuestionResult> {
+    const cleanQuestion = dto.question.trim().slice(0, 500);
+    const contextText = `${dto.skinType} skin, ${dto.blemishType.replace('_', ' ')}, ${dto.category.replace('_', ' ')}: ${cleanQuestion}`.slice(
+      0,
+      500,
+    );
+
+    const consultRes = await this.mcpClient
+      .callTool('fact_checking', ['axioms_consult'], {
+        category: 'skincare-actives',
+        question: cleanQuestion,
+      })
+      .catch((err) => ({
+        toolUsed: 'axioms_consult',
+        content: { error: err instanceof Error ? err.message : 'unavailable' },
+        honestIssue: undefined as 'rate_capped' | 'rate_limited' | 'merchant_not_found' | undefined,
+        retryAfterSeconds: undefined as number | undefined,
+        rawText: undefined as string | undefined,
+      }));
+
+    if (consultRes.honestIssue === 'rate_capped' || consultRes.honestIssue === 'rate_limited') {
+      return {
+        honestState: consultRes.honestIssue,
+        retryAfterSeconds: consultRes.retryAfterSeconds,
+        stateNotice:
+          consultRes.honestIssue === 'rate_capped'
+            ? 'Truth & Verification hit its lookup cap (`rate_capped`). Try again later without losing your profile.'
+            : 'Too many quick requests (`rate_limited`). Give it a few seconds and ask again.',
+        dataSource: 'live_mcp',
+        question: dto.question.trim(),
+        skinProfile: { skinType: dto.skinType, blemishType: dto.blemishType, category: dto.category },
+        answerTitle:
+          consultRes.honestIssue === 'rate_capped'
+            ? 'Daily Lookup Cap Reached'
+            : 'Briefly Rate Limited',
+        directAnswer:
+          'We received a throttle signal from Axioms.ai instead of guessing an answer. Your selected skin combo is saved.',
+        keyTakeaways: [],
+        watchOuts: [],
+        confidenceLabel: 'Service Throttled',
+        checkedAt: new Date().toISOString(),
+        mcpMeta: {
+          endpoint: this.config.truthMcpUrl,
+          scope: 'fact_checking',
+          toolsUsed: [consultRes.toolUsed],
+          isSamplePreview: false,
+        },
+      };
+    }
+
+    const groundRes = await this.mcpClient
+      .callTool('fact_checking', ['axioms_ground'], {
+        category: 'skincare-actives',
+        context: contextText,
+      })
+      .catch((err) => ({
+        toolUsed: 'axioms_ground',
+        content: { error: err instanceof Error ? err.message : 'unavailable' },
+        honestIssue: undefined as 'rate_capped' | 'rate_limited' | 'merchant_not_found' | undefined,
+        retryAfterSeconds: undefined as number | undefined,
+        rawText: undefined as string | undefined,
+      }));
+
+    const honestIssue =
+      groundRes.honestIssue === 'rate_capped' || groundRes.honestIssue === 'rate_limited'
+        ? groundRes.honestIssue
+        : 'ok';
+
+    const consultPack = this.parseTruthPackLaws(consultRes.rawText, consultRes.content);
+    const groundPack = this.parseTruthPackLaws(groundRes.rawText, groundRes.content);
+    const allLaws = Array.from(new Set([...consultPack.laws, ...groundPack.laws]));
+    const allGates = Array.from(new Set([...consultPack.gates, ...groundPack.gates]));
+
+    // Also match teen-friendly sample Q&A context when applicable so answers read clearly for 13+ users
+    const qLower = cleanQuestion.toLowerCase();
+    let bestQa: SampleQaEntry | null = null;
+    let bestQaScore = 0;
+    for (const entry of SAMPLE_QA_KB) {
+      let score = 0;
+      for (const kw of entry.keywords) {
+        if (qLower.includes(kw)) score += 1;
+      }
+      if (score > bestQaScore) {
+        bestQaScore = score;
+        bestQa = entry;
+      }
+    }
+
+    const directAnswer =
+      bestQa && bestQaScore >= 1
+        ? bestQa.directAnswer
+        : allLaws[0] ||
+          `${SKIN_TYPE_NOTES[dto.skinType]} ${BLEMISH_FOCUS[dto.blemishType].extraMatter}`;
+
+    const keyTakeaways = Array.from(
+      new Set([
+        ...(bestQa && bestQaScore >= 1 ? bestQa.keyTakeaways.slice(0, 2) : []),
+        ...allLaws.slice(0, 3),
+        SKIN_TYPE_NOTES[dto.skinType],
+      ]),
+    ).slice(0, 4);
+
+    return {
+      honestState: honestIssue,
+      retryAfterSeconds: groundRes.retryAfterSeconds,
+      dataSource: 'live_mcp',
+      question: dto.question.trim(),
+      skinProfile: { skinType: dto.skinType, blemishType: dto.blemishType, category: dto.category },
+      answerTitle:
+        bestQa && bestQaScore >= 1
+          ? bestQa.answerTitle
+          : `Grounded Answer (${dto.skinType} · ${BLEMISH_FOCUS[dto.blemishType].label})`,
+      directAnswer,
+      keyTakeaways,
+      watchOuts: [
+        ...(bestQa && bestQaScore >= 1 ? bestQa.watchOuts : []),
+        ...allGates.slice(0, 2),
+      ],
+      confidenceLabel:
+        honestIssue !== 'ok'
+          ? 'Service Throttled'
+          : allLaws.length > 0
+            ? 'Grounded Science'
+            : 'Needs More Context',
+      checkedAt: new Date().toISOString(),
+      mcpMeta: {
+        endpoint: this.config.truthMcpUrl,
+        scope: 'fact_checking',
+        toolsUsed: [consultRes.toolUsed, groundRes.toolUsed],
+        isSamplePreview: false,
+      },
+    };
+  }
+
   private async evaluateViaLiveMcp(dto: CheckClaimDto): Promise<VerificationVerdict> {
     const blemishType: BlemishType = dto.blemishType || 'whiteheads';
     const category: ProductCategory = dto.category || 'moisturizer';
@@ -977,44 +1152,65 @@ export class VerificationService {
     const fullProduct = dto.brand ? `${dto.brand} ${dto.productName}` : dto.productName;
 
     const groundedClaim = [
-      `Product: ${fullProduct}`,
-      `Category: ${category}`,
-      `Claim: ${dto.claim}`,
-      `Skin type: ${dto.skinType}`,
-      `Blemish focus: ${blemishType}`,
-      dto.ingredientsContext ? `Ingredients: ${dto.ingredientsContext}` : '',
+      `For facial skincare (${dto.skinType} skin, ${blemishType}):`,
+      `${fullProduct} (${category}) claims "${dto.claim}".`,
+      dto.ingredientsContext ? `Key ingredients: ${dto.ingredientsContext}.` : '',
     ]
       .filter(Boolean)
-      .join(' | ');
+      .join(' ')
+      .slice(0, 5900);
 
-    const groundResult = await this.mcpClient.callTool(
-      'fact_checking',
-      ['axioms_ground', 'axioms_check'],
-      {
-        claim: groundedClaim,
-        subject: fullProduct,
-        context: {
-          domain: 'facial_skincare_teens',
-          skinType: dto.skinType,
-          blemishType,
-          category,
-          ingredientsContext: dto.ingredientsContext || undefined,
-        },
-      },
+    const consultQuestion = `${fullProduct} ${dto.claim} ${dto.ingredientsContext || ''} ${dto.skinType} skin ${blemishType}`.slice(
+      0,
+      500,
     );
 
-    if (groundResult.honestIssue === 'rate_capped' || groundResult.honestIssue === 'rate_limited') {
+    const [consultResult, checkResult] = await Promise.all([
+      this.mcpClient
+        .callTool('fact_checking', ['axioms_consult'], {
+          category: 'skincare-actives',
+          question: consultQuestion,
+        })
+        .catch((err) => ({
+          toolUsed: 'axioms_consult',
+          content: { error: err instanceof Error ? err.message : 'unavailable' },
+          honestIssue: undefined as 'rate_capped' | 'rate_limited' | 'merchant_not_found' | undefined,
+          retryAfterSeconds: undefined as number | undefined,
+          rawText: undefined as string | undefined,
+        })),
+      this.mcpClient
+        .callTool('fact_checking', ['axioms_check'], {
+          claim: groundedClaim,
+          category: 'skincare-actives',
+        })
+        .catch((err) => ({
+          toolUsed: 'axioms_check',
+          content: { error: err instanceof Error ? err.message : 'unavailable' },
+          honestIssue: undefined as 'rate_capped' | 'rate_limited' | 'merchant_not_found' | undefined,
+          retryAfterSeconds: undefined as number | undefined,
+          rawText: undefined as string | undefined,
+        })),
+    ]);
+
+    const firstThrottle =
+      checkResult.honestIssue === 'rate_capped' || checkResult.honestIssue === 'rate_limited'
+        ? checkResult.honestIssue
+        : consultResult.honestIssue === 'rate_capped' || consultResult.honestIssue === 'rate_limited'
+          ? consultResult.honestIssue
+          : undefined;
+
+    if (firstThrottle) {
       return {
-        honestState: groundResult.honestIssue,
-        retryAfterSeconds: groundResult.retryAfterSeconds,
+        honestState: firstThrottle,
+        retryAfterSeconds: checkResult.retryAfterSeconds ?? consultResult.retryAfterSeconds,
         stateNotice:
-          groundResult.honestIssue === 'rate_capped'
+          firstThrottle === 'rate_capped'
             ? 'Truth & Verification hit its lookup cap (`rate_capped`). Try again later.'
             : 'Truth & Verification is briefly throttled (`rate_limited`). Try again in a moment.',
         dataSource: 'live_mcp',
-        verificationStatus: groundResult.honestIssue,
+        verificationStatus: firstThrottle,
         statusLabel:
-          groundResult.honestIssue === 'rate_capped'
+          firstThrottle === 'rate_capped'
             ? 'Lookup Cap Reached (rate_capped)'
             : 'Rate Limited — Try Again Soon (rate_limited)',
         summary:
@@ -1032,92 +1228,86 @@ export class VerificationService {
         mcpMeta: {
           endpoint: this.config.truthMcpUrl,
           scope: 'fact_checking',
-          toolUsed: groundResult.toolUsed,
-          toolsUsed: [groundResult.toolUsed],
+          toolUsed: checkResult.toolUsed,
+          toolsUsed: [checkResult.toolUsed, consultResult.toolUsed],
           isSamplePreview: false,
         },
       };
     }
 
-    const consultResult = await this.mcpClient.callTool(
-      'fact_checking',
-      ['axioms_consult'],
-      {
-        subject: fullProduct,
-        skinType: dto.skinType,
-        blemishType,
-        category,
-      },
-    );
-
-    const payload = (typeof groundResult.content === 'object' && groundResult.content !== null
-      ? groundResult.content
+    const payload = (typeof checkResult.content === 'object' && checkResult.content !== null
+      ? checkResult.content
       : {}) as Record<string, unknown>;
 
-    const rawStatus = String(payload.status || payload.verdict || payload.verification_status || '').toLowerCase();
+    const rawStatus = String(payload.status || payload.verdict || '').toLowerCase();
     const verificationStatus: VerificationStatus =
-      rawStatus.includes('verif') || rawStatus === 'supported' || rawStatus === 'true'
+      rawStatus === 'verified' || rawStatus === 'graded' && String(payload.verdict || '').toLowerCase() === 'verified'
         ? 'verified'
-        : rawStatus.includes('cond') || rawStatus.includes('mixed') || rawStatus.includes('partial')
+        : rawStatus === 'checked_not_settled' || rawStatus.includes('cond') || rawStatus.includes('mixed')
           ? 'conditional'
-          : rawStatus.includes('pend') || rawStatus.includes('unsettled')
-            ? 'pending'
-            : rawStatus.includes('not_cov') || rawStatus.includes('unknown') || rawStatus.includes('uncovered')
-              ? 'not_covered'
-              : rawStatus.includes('refut') || rawStatus.includes('false') || rawStatus.includes('unsup')
-                ? 'unsupported'
+          : rawStatus === 'failed_check' || rawStatus.includes('refut') || rawStatus.includes('unsup')
+            ? 'unsupported'
+            : rawStatus === 'pending'
+              ? 'pending'
+              : rawStatus === 'budget_deferred'
+                ? 'rate_capped'
                 : 'not_covered';
 
-    const honestState: TruthHonestState =
-      verificationStatus === 'pending'
-        ? 'pending'
-        : verificationStatus === 'not_covered'
-          ? 'not_covered'
-          : 'ok';
-
-    const profileNotes = this.buildProfileFitNotes(
+    const consultPack = this.parseTruthPackLaws(consultResult.rawText, consultResult.content);
+    const dynamicNotes = this.buildProfileFitNotes(
       dto.skinType,
       blemishType,
       category,
       dto.claim,
       dto.ingredientsContext,
     );
+    const profileNotes = Array.from(
+      new Set([
+        SKIN_TYPE_NOTES[dto.skinType],
+        BLEMISH_FOCUS[blemishType].extraMatter,
+        ...dynamicNotes,
+      ]),
+    );
 
-    const scopeConditions = Array.isArray(payload.scope_conditions)
-      ? payload.scope_conditions.map(String)
-      : Array.isArray(payload.conditions)
-        ? payload.conditions.map(String)
-        : [];
+    const honestState: TruthHonestState =
+      verificationStatus === 'pending'
+        ? 'pending'
+        : verificationStatus === 'not_covered'
+          ? 'not_covered'
+          : verificationStatus === 'rate_capped'
+            ? 'rate_capped'
+            : 'ok';
 
-    const caveatsAndDisqualifiers = Array.isArray(payload.caveats)
-      ? payload.caveats.map(String)
-      : Array.isArray(payload.disqualifiers)
-        ? payload.disqualifiers.map(String)
-        : [];
+    const plainTruth = typeof payload.plain_truth === 'string' ? payload.plain_truth : '';
+    const conditionText = typeof payload.condition === 'string' ? payload.condition : '';
+    const whatWouldChange = typeof payload.what_would_change === 'string' ? payload.what_would_change : '';
+    const reasonText = typeof payload.reason === 'string' ? payload.reason : '';
 
-    const sources: EvidenceSource[] = Array.isArray(payload.sources)
-      ? payload.sources.map((s) =>
-          typeof s === 'string'
-            ? { title: s }
-            : {
-                title: String((s as Record<string, unknown>).title || (s as Record<string, unknown>).name || 'Axioms Truth Source'),
-                authority: (s as Record<string, unknown>).authority ? String((s as Record<string, unknown>).authority) : undefined,
-                year: (s as Record<string, unknown>).year ? String((s as Record<string, unknown>).year) : undefined,
-              },
-        )
-      : [];
+    const summary =
+      plainTruth ||
+      (verificationStatus === 'pending'
+        ? `Live claim verification is queued (${payload.check_id ? String(payload.check_id) : 'pending'}). Showing grounded Axioms skincare active rules for "${dto.claim}" below instead of guessing.`
+        : consultPack.laws[0] ||
+          'Axioms.ai checked this skincare claim against its skincare-actives Truth Pack.');
 
     return {
       honestState,
+      ...(verificationStatus === 'pending'
+        ? {
+            stateNotice:
+              'Honest state: Axioms claim grading queued an async check (`pending`). Showing grounded skincare active laws below rather than guessing.',
+          }
+        : verificationStatus === 'not_covered'
+          ? {
+              stateNotice: reasonText
+                ? `Axioms status: ${reasonText}`
+                : 'Claim status is not yet covered in the live claim index; showing matching Truth Pack rules.',
+            }
+          : {}),
       dataSource: 'live_mcp',
       verificationStatus,
-      statusLabel: String(payload.status_label || this.defaultLabelForStatus(verificationStatus)),
-      summary: String(
-        payload.summary ||
-          payload.explanation ||
-          groundResult.rawText ||
-          'Axioms.ai grounded this product claim against its skincare verification knowledge.',
-      ),
+      statusLabel: this.defaultLabelForStatus(verificationStatus),
+      summary,
       productName: dto.productName.trim(),
       brand: dto.brand?.trim() || '',
       claim: dto.claim.trim(),
@@ -1127,17 +1317,26 @@ export class VerificationService {
         category,
         primaryGoal,
       },
-      scopeConditions,
-      caveatsAndDisqualifiers,
+      scopeConditions: [
+        ...(conditionText ? [conditionText] : []),
+        ...consultPack.laws.slice(0, 3),
+      ],
+      caveatsAndDisqualifiers: [
+        ...(whatWouldChange ? [whatWouldChange] : []),
+        ...consultPack.gates.slice(0, 2),
+        ...this.detectIngredientRedFlags(dto.skinType, dto.ingredientsContext),
+      ],
       skinProfileFitNotes: profileNotes,
-      activePairingGuidance: payload.pairing_guidance ? String(payload.pairing_guidance) : null,
-      evidenceSources: sources,
+      activePairingGuidance:
+        consultPack.gates[0] ||
+        'Do not stack multiple strong exfoliants or benzoyl peroxide on the same night.',
+      evidenceSources: consultPack.laws.length > 0 ? [{ title: 'Axioms.ai skincare-actives Truth Pack', authority: 'Axioms.ai' }] : [],
       checkedAt: new Date().toISOString(),
       mcpMeta: {
         endpoint: this.config.truthMcpUrl,
         scope: 'fact_checking',
-        toolUsed: groundResult.toolUsed,
-        toolsUsed: [groundResult.toolUsed, consultResult.toolUsed],
+        toolUsed: checkResult.toolUsed,
+        toolsUsed: [checkResult.toolUsed, consultResult.toolUsed],
         isSamplePreview: false,
       },
     };

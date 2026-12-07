@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Controller, Get, Global, Inject, Injectable, Module, Query } from '@nestjs/common';
+import { Controller, Get, Global, Inject, Injectable, Module, Req } from '@nestjs/common';
+import type { Request } from 'express';
 
 export interface ApiReadLogEntry {
   timestamp: string;
@@ -148,8 +149,9 @@ export class ApiLogsController {
   ) {}
 
   @Get()
-  getRecentLogs(@Query('limit') limit?: string) {
-    const parsedLimit = limit ? Number(limit) : 40;
+  getRecentLogs(@Req() req: Request) {
+    const rawLimit = typeof req.query?.limit === 'string' ? req.query.limit : undefined;
+    const parsedLimit = rawLimit ? Number(rawLimit) : 40;
     return {
       logFile: this.apiLogger.getLogFileRelativePath(),
       entries: this.apiLogger.readRecent(Number.isNaN(parsedLimit) ? 40 : parsedLimit),

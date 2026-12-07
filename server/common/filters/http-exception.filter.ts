@@ -30,12 +30,36 @@ export function detectHonestStateFromText(
   statusCode?: number,
 ): Exclude<HonestApiState, 'ok'> | undefined {
   const text = raw.toLowerCase();
+
+  // Check explicit merchant-not-found phrases first; SimplyCodes includes
+  // "This did not count against your daily cap." in merchant-not-found messages.
   if (
-    text.includes('rate_capped') ||
-    text.includes('rate capped') ||
-    text.includes('quota_exceeded') ||
-    text.includes('daily cap') ||
-    text.includes('cap reached')
+    text.includes('merchant_not_found') ||
+    text.includes('merchant not found') ||
+    text.includes('store not found') ||
+    text.includes('unknown merchant') ||
+    text.includes('has no verification record') ||
+    text.includes('no verification record for') ||
+    statusCode === HttpStatus.NOT_FOUND
+  ) {
+    return 'merchant_not_found';
+  }
+
+  const mentionsNonCapNotice =
+    text.includes('did not count against your daily cap') ||
+    text.includes('does not count against your daily cap');
+
+  if (
+    !mentionsNonCapNotice &&
+    (text.includes('rate_capped') ||
+      text.includes('rate capped') ||
+      text.includes('quota_exceeded') ||
+      text.includes('budget_deferred') ||
+      text.includes('daily cap reached') ||
+      text.includes('daily cap exceeded') ||
+      text.includes('cap reached') ||
+      text.includes('cap exceeded') ||
+      text.includes('lookup cap reached'))
   ) {
     return 'rate_capped';
   }
@@ -46,15 +70,6 @@ export function detectHonestStateFromText(
     statusCode === HttpStatus.TOO_MANY_REQUESTS
   ) {
     return 'rate_limited';
-  }
-  if (
-    text.includes('merchant_not_found') ||
-    text.includes('merchant not found') ||
-    text.includes('store not found') ||
-    text.includes('unknown merchant') ||
-    statusCode === HttpStatus.NOT_FOUND
-  ) {
-    return 'merchant_not_found';
   }
   return undefined;
 }

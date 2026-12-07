@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Express } from 'express';
-import { createApiExpressApp } from '../server/create-api-app.ts';
+import { createApiExpressApp } from './create-api-app.ts';
 
 let cachedExpressPromise: Promise<Express> | null = null;
 
@@ -16,7 +16,16 @@ function getExpressApp(): Promise<Express> {
   return cachedExpressPromise;
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+export async function handleServerlessApi(
+  req: IncomingMessage,
+  res: ServerResponse,
+  expectedPath: string,
+): Promise<void> {
+  const rawUrl = req.url || expectedPath;
+  const queryIndex = rawUrl.indexOf('?');
+  const querySuffix = queryIndex >= 0 ? rawUrl.slice(queryIndex) : '';
+  req.url = `${expectedPath}${querySuffix}`;
+
   const expressApp = await getExpressApp();
 
   await new Promise<void>((resolve, reject) => {
